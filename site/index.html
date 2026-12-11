@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#090e19">
+  <meta name="description" content="左右の強化ゲートを選び、ドローン隊で全6波を切り抜ける無料ブラウザゲーム。">
+  <link rel="icon" href="./gatewave.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <title>Gatewave Defense</title>
+</head>
+<body>
+  <div class="page">
+    <header class="masthead">
+      <a class="brand" href="./" aria-label="Gatewave Defense トップ">
+        <img src="./gatewave.svg" width="36" height="36" alt="">
+        <span>GATEWAVE <b>DEFENSE</b><small>ドローン迎撃作戦</small></span>
+      </a>
+      <div class="actions">
+        <button id="sound" class="icon-button" type="button" aria-label="効果音" aria-pressed="false" title="効果音">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="sound-waves" d="M15 9a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"/><path class="sound-off" d="m16 10 5 5m0-5-5 5"/></svg>
+        </button>
+        <button id="pause" class="icon-button" type="button" aria-label="一時停止" title="一時停止 (Esc)" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path class="pause-icon" d="M9 5v14m6-14v14"/><path class="resume-icon" d="m9 5 10 7-10 7z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="console" aria-label="ゲーム">
+        <div class="hud">
+          <div class="wave-cell">
+            <span class="hud-label">WAVE <span id="wave-label">01 / 06</span></span>
+            <progress id="progress" max="72" value="0" aria-label="作戦の進捗"></progress>
+          </div>
+          <div class="metric units"><span>隊員</span><strong id="units">05</strong></div>
+          <div class="metric"><span>火力</span><strong id="power">×1</strong></div>
+          <div class="metric"><span>連射</span><strong id="rate">2/秒</strong></div>
+          <div class="metric"><span>射程</span><strong id="range">×1</strong></div>
+        </div>
+        <div class="arena" id="arena" data-mode="intro">
+          <canvas id="field" tabindex="0" aria-label="ドローン隊のフィールド。左右の矢印キーまたはドラッグで移動します。"></canvas>
+          <div class="stage-label" aria-hidden="true"><i></i><span id="stage-label">GATEWAY // 01</span></div>
+          <div id="overlay" class="overlay">
+            <div class="panel">
+              <p class="eyebrow" id="panel-label">GATEWAY / 01</p>
+              <h1 id="panel-title">突破口をひらけ</h1>
+              <p class="panel-copy" id="panel-copy">左右どちらかのゲートをくぐって強化。<br>敵の群れを抜け、最後の監視機を撃破せよ。</p>
+              <p class="panel-control" id="panel-control">左右ドラッグ・矢印キーで移動 <span>／</span> 自動射撃</p>
+              <button id="primary" class="primary" type="button"><span id="primary-label">出撃する</span><span aria-hidden="true">→</span></button>
+            </div>
+          </div>
+          <span id="announcement" class="sr-only" role="status"></span>
+        </div>
+        <div class="console-footer">
+          <span><i></i> 左右移動 <span class="divider">/</span> 自動射撃</span>
+          <span><span class="score-label">SCORE</span> <strong id="score">00000</strong></span>
+        </div>
+      </section>
+
+      <aside class="guide" aria-labelledby="guide-title">
+        <p class="eyebrow">01 / FIELD GUIDE</p>
+        <h2 id="guide-title">ゲートを選び、<br>6波を切り抜けろ。</h2>
+        <p>隊員を増やして弾幕を広げるか、火力・連射・射程を強化するか。左右のゲートで戦い方を選ぼう。</p>
+        <div class="guide-gates">
+          <div class="guide-gate guide-team"><b>×2</b><span>隊員を増やす</span></div>
+          <div class="guide-gate guide-weapon"><b>×1.5</b><span>武器を強化</span></div>
+          <div class="guide-gate guide-risk"><b>−4 / ÷2</b><span>隊員が減る</span></div>
+          <div class="guide-gate guide-target"><b>撃つと＋2</b><span>ゲートを強化</span></div>
+        </div>
+        <dl class="guide-controls">
+          <div><dt>移動</dt><dd>左右にドラッグ／<kbd>←</kbd> <kbd>→</kbd>／<kbd>A</kbd> <kbd>D</kbd></dd></div>
+          <div><dt>一時停止</dt><dd><kbd>Esc</kbd> または画面上部のボタン</dd></div>
+        </dl>
+        <p class="guide-note"><span>!</span> 接触すると隊員を失う。金色の補給箱は撃ち壊すと拡散砲を装備できる。</p>
+      </aside>
+    </main>
+    <noscript><p class="noscript">プレイには JavaScript を有効にしてください。</p></noscript>
+  </div>
+  <script type="module" src="./main.mjs"></script>
+</body>
+</html>
