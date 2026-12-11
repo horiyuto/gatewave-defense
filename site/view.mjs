@@ -1,4 +1,5 @@
-import { GATE_LANES } from "./engine.mjs";
+import { SECTOR_WAVES } from "./course.mjs";
+import { effectIncrement, gateAtCap, GATE_LANES } from "./engine.mjs";
 
 const W = 480;
 const H = 760;
@@ -16,10 +17,20 @@ const sans = "system-ui, sans-serif";
 export const statNames = { units: "隊員", power: "火力", rate: "連射", range: "射程" };
 export const num = (value) => Number(value.toFixed(2)).toString();
 
+export function compact(value) {
+  for (const [divisor, suffix] of [[1e12, "兆"], [1e8, "億"], [1e4, "万"]]) {
+    if (value < divisor) continue;
+    const scaled = value / divisor;
+    const precision = scaled < 10 ? 100 : scaled < 100 ? 10 : 1;
+    return `${Math.floor(scaled * precision) / precision}${suffix}`;
+  }
+  return num(value);
+}
+
 export function gateMark({ op, value }) {
   if (op === "divide") return `÷${num(value)}`;
   if (op === "multiply") return `×${num(value)}`;
-  return value < 0 ? `−${num(-value)}` : `+${num(value)}`;
+  return value < 0 ? `−${compact(-value)}` : `+${compact(value)}`;
 }
 
 function project(x, z) {
@@ -52,7 +63,9 @@ function line(ctx, points, stroke, weight = 1) {
   ctx.stroke();
 }
 
-function track(ctx, time) {
+const districtGlow = ["#62bfdf", "#af8aff", "#f29e73", "#66dfb9"];
+
+function track(ctx, time, sector) {
   const sky = ctx.createLinearGradient(0, 0, 0, H);
   sky.addColorStop(0, "#102136");
   sky.addColorStop(0.2, "#223b55");
@@ -62,8 +75,9 @@ function track(ctx, time) {
   ctx.fillRect(0, 0, W, H);
 
   const glow = ctx.createRadialGradient(CX, HORIZON, 0, CX, HORIZON, 151);
-  glow.addColorStop(0, "#62bfdf47");
-  glow.addColorStop(1, "#62bfdf00");
+  const district = districtGlow[(sector - 1) % districtGlow.length];
+  glow.addColorStop(0, `${district}56`);
+  glow.addColorStop(1, `${district}00`);
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, W, HORIZON + 118);
 
@@ -104,7 +118,7 @@ function track(ctx, time) {
   line(ctx, [project(-0.99, 0), project(0.99, 0)], "#73e7e344", 2);
 }
 
-function drawGate(ctx, gate) {
+function drawGate(ctx, gate, player) {
   for (const [side, effect] of gate.options.entries()) {
     const [x, y, s] = project(GATE_LANES[side], gate.z);
     const charged = effect.chargeLimit !== undefined;
@@ -135,7 +149,7 @@ function drawGate(ctx, gate) {
     ctx.textBaseline = "middle";
     ctx.font = `800 41px ${mono}`;
     ctx.fillStyle = color;
-    ctx.fillText(gateMark(effect), 0, -78);
+    ctx.fillText(gateAtCap(player, effect) ? "上限" : gateMark(effect), 0, -78, 123);
     ctx.font = `750 21px ${sans}`;
     ctx.fillStyle = "#f4f8ff";
     ctx.fillText(statNames[effect.stat], 0, -45);
@@ -144,7 +158,7 @@ function drawGate(ctx, gate) {
       ctx.fillRect(-53, -29, 106, 23);
       ctx.font = `800 16px ${sans}`;
       ctx.fillStyle = amber;
-      ctx.fillText(effect.value >= effect.chargeLimit ? "強化済み" : "撃つと ＋2", 0, -17);
+      ctx.fillText(effect.value >= effect.chargeLimit ? "強化済み" : `撃つと +${compact(effectIncrement(effect))}`, 0, -17, 100);
     }
     ctx.restore();
   }
@@ -168,8 +182,11 @@ function drawEnemy(ctx, enemy) {
   const [x, y, scale] = project(enemy.x, enemy.z);
   const large = enemy.kind === "warden";
   const shell = enemy.kind === "shell";
-  const dart = enemy.kind === "dart";
-  const color = enemy.hit > 0 ? "#fff3ba" : shell ? amber : coral;
+  const dart = enemy.kind === "dart" || enemy.kind === "rush";
+  const weaver = enemy.kind === "weaver";
+  const rush = enemy.kind === "rush";
+  const color = enemy.shield > 0 ? lilac : enemy.hit > 0 ? "#fff3ba" : shell ? amber :
+    weaver ? lilac : rush ? "#ffae6f" : coral;
   const width = large ? 63 : shell ? 29 : dart ? 20 : 22;
   const top = large ? -77 : shell ? -50 : dart ? -45 : -40;
 
@@ -177,7 +194,7 @@ function drawEnemy(ctx, enemy) {
   ctx.translate(x, y);
   ctx.scale(scale, scale);
   shadow(ctx, width * 1.12);
-  if (large || shell) {
+  if (large || shell || rush || weaver) {
     for (const side of [-1, 1]) {
       poly(ctx, [[side * width, 0], [side * (width + 12), -14], [side * (width - 5), top + 8], [side * (width - 18), -18]], "#312538", color, 2);
     }
@@ -186,6 +203,7 @@ function drawEnemy(ctx, enemy) {
   poly(ctx, [[-width * 0.56, -23], [0, top + 10], [width * 0.56, -23], [0, -13]], "#5d3846", `${color}99`);
   if (large) poly(ctx, [[-17, -35], [0, -52], [17, -35], [0, -18]], "#ffe2a6", color, 3);
   else line(ctx, [[-width * 0.32, -20], [width * 0.32, -20]], color, 4);
+  if (rush && enemy.z < 0.53) line(ctx, [[0, 3], [0, 21]], "#ffbb7655", 5);
   if (large || enemy.hp < enemy.maxHp) meter(ctx, enemy.hp / enemy.maxHp, large ? 139 : 39, top - 15, color);
   ctx.restore();
 }
@@ -206,15 +224,33 @@ function drawCrate(ctx, crate) {
 
 function drawSquad(ctx, player, elapsed, preview) {
   const z = preview ? 0.38 : 0;
-  const rows = Math.ceil(player.units / 7);
+  const visible = Math.min(49, player.units);
+  const rows = Math.ceil(visible / 7);
+  const reserves = player.units > visible;
+  if (reserves) {
+    const [x, y] = project(player.x, z - 0.09);
+    const density = Math.min(6, Math.floor(Math.log10(player.units)));
+    const aura = 49 + density * 6;
+    const glow = ctx.createRadialGradient(x, y, 0, x, y, aura);
+    glow.addColorStop(0, "#56f3c85e");
+    glow.addColorStop(1, "#56f3c800");
+    ctx.fillStyle = glow;
+    ctx.fillRect(x - aura, y - aura, aura * 2, aura * 2);
+    for (let rank = 0; rank < density; rank++) {
+      const stride = z - 0.025 - rank * 0.036;
+      const left = Math.max(-1, player.x - 0.24 - rank * 0.022);
+      const right = Math.min(1, player.x + 0.24 + rank * 0.022);
+      line(ctx, [project(left, stride), project(right, stride)], "#65f8d337", 2);
+    }
+  }
   const spacing = Math.min(0.075, (0.99 - Math.abs(player.x)) / 3);
   for (let row = rows - 1; row >= 0; row--) {
-    const count = Math.min(7, player.units - row * 7);
+    const count = Math.min(7, visible - row * 7);
     for (let i = 0; i < count; i++) {
       const offset = (i - (count - 1) / 2) * spacing;
-      const [x, y, s] = project(player.x + offset, z - row * 0.041);
+      const [x, y, s] = project(player.x + offset, z - row * 0.032);
       const bob = Math.sin(elapsed * 8 + row + i * 0.7) * 1.4;
-      const accent = player.weapon ? amber : mint;
+      const accent = reserves && row % 3 === 2 ? lilac : player.weapon ? amber : mint;
       ctx.save();
       ctx.translate(x, y + bob);
       ctx.scale(s, s);
@@ -227,7 +263,14 @@ function drawSquad(ctx, player, elapsed, preview) {
     }
   }
   if (preview || player.units === 0) return;
-  const [x, y] = project(player.x, z - rows * 0.041);
+  if (player.modules.escort) {
+    for (const side of [-1, 1]) {
+      const lateral = Math.max(-1, Math.min(1, player.x + 0.33 * side));
+      const [dx, dy] = project(lateral, z + 0.056);
+      poly(ctx, [[dx - 13, dy - 7], [dx, dy - 23], [dx + 13, dy - 7], [dx, dy - 2]], "#3b3264", lilac, 2);
+    }
+  }
+  const [x, y] = project(player.x, z - rows * 0.032);
   line(ctx, [[x - 10, y + 9], [x, y + 13], [x + 10, y + 9]], "#bffff099", 2);
 }
 
@@ -273,6 +316,10 @@ export function createView(canvas) {
         message = { text: kind === "warden" ? "監視機の中心を狙え" : "監視機を追え", color: coral, end: time + 2.8 };
         continue;
       }
+      if (kind === "warden-down") {
+        message = { text: "監視機を撃破！", color: mint, end: time + 2.5 };
+        continue;
+      }
       if (kind === "supply") {
         message = { text: "金の補給箱を撃て", color: amber, end: time + 2.8 };
         continue;
@@ -286,9 +333,10 @@ export function createView(canvas) {
       if (kind === "gate") {
         const { effect, change } = event;
         const text = change === 0 ? `${statNames[effect.stat]} ${effect.value === 0 ? "変化なし" : "上限"}` :
-          `${statNames[effect.stat]} ${change > 0 ? "+" : "−"}${num(Math.abs(change))}`;
+          `${statNames[effect.stat]} ${change > 0 ? "+" : "−"}${compact(Math.abs(change))}`;
         message = { text, color: flashColor, end: time + 1.5 };
       }
+      if (kind === "damage") message = { text: `隊員 −${compact(-event.change)}`, color, end: time + 0.85 };
       if (kind === "weapon") message = { text: "拡散砲を装備", color, end: time + 1.8 };
       const [x, y, s] = project(event.x, event.z);
       const count = reducedMotion.matches ? 0 : kind === "hit" || kind === "armor" ? 3 : kind === "burst" || kind === "weapon" ? 13 : 7;
@@ -303,7 +351,7 @@ export function createView(canvas) {
   function draw(run, preview = false) {
     const time = run.elapsed;
     ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
-    track(ctx, reducedMotion.matches ? 0 : time);
+    track(ctx, reducedMotion.matches ? 0 : time, Math.ceil(run.wave / SECTOR_WAVES));
     for (const shot of run.shots) drawShot(ctx, shot);
     const scenery = [
       ...run.gates.map((item) => [item, drawGate]),
@@ -311,7 +359,7 @@ export function createView(canvas) {
       ...run.enemies.map((item) => [item, drawEnemy]),
     ];
     scenery.sort(([a], [b]) => b.z - a.z);
-    for (const [item, paint] of scenery) paint(ctx, item);
+    for (const [item, paint] of scenery) paint(ctx, item, run.player);
     drawSquad(ctx, run.player, reducedMotion.matches ? 0 : time, preview);
 
     particles = particles.filter((p) => time - p.time < 0.38);

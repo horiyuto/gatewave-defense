@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { advance, createRun, MAX_UNITS, MAX_X, RUN_TIME, salvage, setAim, STEP } from "../site/engine.mjs";
+import { advance, createRun, gateAtCap, MAX_UNITS, MAX_X, salvage, selectModule, setAim, STEP } from "../site/engine.mjs";
+import { pressure, waveEnemies } from "../site/course.mjs";
+import { compact } from "../site/view.mjs";
 
 function step(run, seconds, steer) {
   for (let i = 0; i < Math.ceil(seconds / STEP) && run.phase === "playing"; i++) {
@@ -12,6 +14,7 @@ function step(run, seconds, steer) {
 function isolatedRun() {
   const run = createRun();
   run.nextEnemy = run.nextGate = run.nextCrate = Infinity;
+  run.enemyWave = Infinity;
   return run;
 }
 
@@ -44,17 +47,17 @@ test("the first real pair applies the chosen side only once", () => {
 
 test("the squad cap, subtraction, and integer division affect survival", () => {
   const run = isolatedRun();
-  run.player.units = 21;
+  run.player.units = MAX_UNITS - 10;
   run.gates.push(gateAt(0, effect("units", "add", 2), effect("units", "multiply", 2)));
   advance(run, STEP);
   assert.equal(run.player.units, MAX_UNITS);
   run.gates.push(gateAt(0, effect("units", "add", 2), effect("units", "add", -3)));
   advance(run, STEP);
-  assert.equal(run.player.units, 29);
+  assert.equal(run.player.units, MAX_UNITS - 3);
   run.gates.push(gateAt(0, effect("units", "add", 2), effect("units", "divide", 2)));
   advance(run, STEP);
-  assert.equal(run.player.units, 14);
-  run.gates.push(gateAt(0, effect("units", "add", 2), effect("units", "add", -16)));
+  assert.equal(run.player.units, Math.floor((MAX_UNITS - 3) / 2));
+  run.gates.push(gateAt(0, effect("units", "add", 2), effect("units", "add", -MAX_UNITS)));
   advance(run, STEP);
   assert.equal(run.player.units, 0);
   assert.equal(run.phase, "lost");
@@ -155,32 +158,103 @@ test("parking on either side cannot defeat the final warden; a retry resets the 
   assert.equal(salvage(retry), 0);
 });
 
-test("mission completes only after the last wave and remaining threats", () => {
+test("a boss stops the clock for a meaningful module choice without resetting the squad", () => {
   const run = isolatedRun();
-  run.elapsed = RUN_TIME - STEP;
-  run.enemies.push(enemyAt(0, 0.18, { hp: 1, maxHp: 1 }));
-  step(run, 0.02);
-  assert.equal(run.phase, "playing");
-  assert.equal(run.wave, 6);
-  step(run, 0.3);
-  assert.equal(run.enemies.length, 0);
-  assert.equal(run.kills, 1);
-  assert.equal(run.phase, "won");
+  run.elapsed = 73;
+  Object.assign(run.player, { units: 1280, power: 3, weapon: 2 });
+  Object.assign(run.player.modules, { rails: 3 });
+  run.enemies.push(enemyAt(0, 0.18, { kind: "warden", approach: 0, hp: 1, maxHp: 1 }));
+  step(run, 0.4);
+  assert.equal(run.phase, "choosing");
+  assert.equal(run.wave, 7);
+  assert.equal(run.bosses, 1);
+  const before = run.elapsed;
+  advance(run, STEP);
+  assert.equal(run.elapsed, before);
+  assert.deepEqual(run.rewards, ["pierce", "escort"]);
+  assert.equal(selectModule(run, "rails"), false);
+  assert.equal(selectModule(run, "pierce"), true);
+  assert.equal(selectModule(run, "escort"), false);
+  assert.deepEqual(run.player.modules, { rails: 3, pierce: 1, escort: 0 });
+  assert.deepEqual([run.player.units, run.player.power, run.player.weapon], [1280, 3, 2]);
+  advance(run, STEP);
+  assert.ok(run.elapsed > before);
+  const retry = createRun();
+  assert.equal(retry.bosses, 0);
+  assert.equal(retry.elapsed, 0);
+  assert.deepEqual(retry.player.modules, { rails: 0, pierce: 0, escort: 0 });
 });
 
-test("steering through the real course can beat all six waves", () => {
+test("a wide or piercing build changes which targets the squad can damage", () => {
+  for (const [module, x] of [["rails", 0.29], ["pierce", 0], ["escort", 0.57]]) {
+    for (const rank of [0, 1]) {
+      const run = isolatedRun();
+      run.player.modules[module] = rank;
+      if (module === "pierce") run.enemies.push(enemyAt(0, 0.16));
+      const target = enemyAt(x, 0.24);
+      run.enemies.push(target);
+      step(run, 0.32);
+      assert.equal(target.hp < 100, rank > 0, module);
+    }
+  }
+});
+
+test("1,000 and 10,000 recruits deal progressively more real damage without spawning individual units", () => {
+  const results = [32, 1000, 10000, MAX_UNITS].map((units) => {
+    const run = isolatedRun();
+    run.player.units = units;
+    const target = enemyAt(0, 0.2, { hp: 1e15, maxHp: 1e15 });
+    run.enemies.push(target);
+    step(run, 0.25);
+    assert.ok(run.shots.length <= 1);
+    assert.equal(run.player.units, units);
+    return target.hp;
+  });
+  assert.ok(results.every((hp, i) => i === 0 || hp < results[i - 1]));
+});
+
+test("the abbreviated army count does not round up to the cap prematurely", () => {
+  assert.equal(compact(MAX_UNITS - 1), "9999億");
+  assert.equal(compact(MAX_UNITS), "1兆");
+});
+
+test("the actual course continues across many bosses with a growing squad and bounded active entities", () => {
   const run = createRun();
   const rightSide = [false, false, true, false, false, true, false, true, false, false];
-  step(run, 90, (state) => {
-    const gate = state.gates.find(({ z }) => z > 0 && z < 0.2);
-    const warden = state.enemies.find(({ kind }) => kind === "warden");
-    const crate = state.crates.find(({ z }) => z > 0.15 && z < 0.66);
-    const nearest = state.enemies.reduce((closest, enemy) => !closest || enemy.z < closest.z ? enemy : closest, null);
-    setAim(state, warden ? warden.x : gate ? (rightSide[state.gatesCleared] ? 0.55 : -0.55) : (crate || nearest)?.x ?? 0.4);
-  });
-  assert.equal(run.phase, "won");
-  assert.equal(run.wave, 6);
-  assert.equal(run.gatesCleared, 10);
-  assert.ok(run.player.weapon > 0);
-  assert.ok(run.player.units > 0);
+  let peak = 0;
+  let maxActive = 0;
+  for (let frame = 0; frame < 1200 / STEP && run.phase !== "lost"; frame++) {
+    if (run.phase === "choosing") assert.equal(selectModule(run, run.rewards[0]), true);
+    const gate = run.gates.find(({ z }) => z > 0 && z < 0.24);
+    const warden = run.enemies.find(({ kind }) => kind === "warden");
+    const crate = run.crates.find(({ z }) => z > 0.15 && z < 0.68);
+    const nearest = run.enemies.reduce((closest, enemy) => !closest || enemy.z < closest.z ? enemy : closest, null);
+    const valueOf = (effect) => {
+      const { stat, op, value } = effect;
+      if (op === "divide" || value < 0) return -1;
+      if (gateAtCap(run.player, effect)) return 0;
+      return stat === "units" ? Math.min(20, (op === "multiply" ? value - 1 : value / run.player.units) * 20) : 11;
+    };
+    const side = gate && (run.gatesCleared < 10 ? Number(rightSide[run.gatesCleared]) :
+      Number(valueOf(gate.options[1]) > valueOf(gate.options[0])));
+    setAim(run, gate && (!warden || (gate.z < 0.105 && valueOf(gate.options[side]) > 0)) ? (side ? 0.55 : -0.55) :
+      warden ? warden.x : (crate || nearest)?.x ?? 0.4);
+    advance(run, STEP);
+    peak = Math.max(peak, run.player.units);
+    maxActive = Math.max(maxActive, run.enemies.length + run.gates.length + run.crates.length + run.shots.length);
+  }
+  assert.ok(run.elapsed >= 1199);
+  assert.ok(run.bosses >= 10);
+  assert.ok(peak >= 1000 && peak <= MAX_UNITS);
+  assert.ok(Number.isSafeInteger(peak));
+  assert.ok(maxActive < 70);
+});
+
+test("later sectors introduce new enemy roles and denser formations", () => {
+  const before = Array.from({ length: 6 }, (_, index) => waveEnemies(index + 1)).flat();
+  const later = Array.from({ length: 6 }, (_, index) => waveEnemies(index + 7)).flat();
+  assert.ok(!before.some(({ kind }) => kind === "weaver" || kind === "rush"));
+  assert.ok(later.some(({ kind }) => kind === "weaver") && later.some(({ kind }) => kind === "rush"));
+  assert.ok(later.length > before.length);
+  assert.ok(pressure(18) > pressure(12) && pressure(12) > pressure(6));
 });

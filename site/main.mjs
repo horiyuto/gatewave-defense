@@ -1,5 +1,6 @@
-import { advance, createPreview, createRun, MAX_X, RUN_TIME, salvage, setAim, STEP, WAVE_COUNT } from "./engine.mjs";
-import { createView, gateMark, num, statNames } from "./view.mjs";
+import { SECTOR_WAVES, WAVE_TIME } from "./course.mjs";
+import { advance, createPreview, createRun, MAX_X, MODULES, salvage, selectModule, setAim, STEP } from "./engine.mjs";
+import { compact, createView, gateMark, num, statNames } from "./view.mjs";
 
 const byId = (id) => document.getElementById(id);
 const canvas = byId("field");
@@ -15,6 +16,8 @@ const power = byId("power");
 const rate = byId("rate");
 const range = byId("range");
 const score = byId("score");
+const elapsed = byId("elapsed");
+const bestWave = byId("best-wave");
 const waveLabel = byId("wave-label");
 const stageLabel = byId("stage-label");
 const panelLabel = byId("panel-label");
@@ -22,10 +25,15 @@ const panelTitle = byId("panel-title");
 const panelCopy = byId("panel-copy");
 const panelControl = byId("panel-control");
 const primaryLabel = byId("primary-label");
+const rewards = byId("rewards");
 
+const RECORD_KEY = "gatewave-endless-record";
+const SECTOR_TIME = SECTOR_WAVES * WAVE_TIME;
 const view = createView(canvas);
 const preview = createPreview();
 let run = createRun();
+let record = loadRecord();
+let storageFailed = false;
 let mode = "intro";
 let frame = 0;
 let lastTime = 0;
@@ -39,22 +47,57 @@ const movement = new Map([
 ]);
 const two = (value) => String(value).padStart(2, "0");
 
-progress.max = RUN_TIME;
+progress.max = SECTOR_TIME;
 canvas.tabIndex = -1;
 
 function text(element, value) {
   if (element.textContent !== value) element.textContent = value;
 }
 
+function loadRecord() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(RECORD_KEY));
+    if (Number.isSafeInteger(saved?.wave) && saved.wave > 0) return { wave: saved.wave };
+  } catch (error) {
+    console.warn("Could not read the Gatewave record.", error);
+  }
+  return { wave: 0 };
+}
+
+function saveRecord() {
+  if (run.wave <= record.wave) return;
+  record = { wave: run.wave };
+  if (storageFailed) return;
+  try {
+    localStorage.setItem(RECORD_KEY, JSON.stringify(record));
+  } catch (error) {
+    storageFailed = true;
+    console.warn("Could not save the Gatewave record.", error);
+  }
+}
+
+function duration(time) {
+  const seconds = Math.floor(time);
+  return `${two(Math.floor(seconds / 60))}:${two(seconds % 60)}`;
+}
+
 function updateHud() {
-  text(waveLabel, `${two(run.wave)} / ${two(WAVE_COUNT)}`);
-  progress.value = run.elapsed;
-  text(units, two(run.player.units));
+  text(waveLabel, two(run.wave));
+  progress.value = run.elapsed % SECTOR_TIME;
+  text(units, run.player.units < 10000 ? two(run.player.units) : compact(run.player.units));
+  if (units.dataset.value !== String(run.player.units)) {
+    units.dataset.value = String(run.player.units);
+    units.title = run.player.units.toLocaleString("ja-JP");
+  }
   text(power, `×${num(run.player.power)}`);
   text(rate, `${num(run.player.rate)}/秒`);
   text(range, `×${num(run.player.range)}`);
-  text(score, String(salvage(run)).padStart(5, "0"));
-  text(stageLabel, run.enemies.some((enemy) => enemy.kind === "warden") ? "WARNING // WARDEN" : `GATEWAY // ${two(run.wave)}`);
+  const points = salvage(run);
+  text(score, points < 100000 ? String(points).padStart(5, "0") : compact(points));
+  text(elapsed, duration(run.elapsed));
+  text(bestWave, record.wave ? two(record.wave) : "–");
+  text(stageLabel, run.enemies.some((enemy) => enemy.kind === "warden") ? "WARNING // WARDEN" :
+    `GATEWAY // ${two(Math.ceil(run.wave / SECTOR_WAVES))}`);
 }
 
 function render() {
@@ -103,7 +146,7 @@ function feedback(events) {
     switch (event.kind) {
       case "gate":
         tone(event.change < 0 ? 240 : 440, event.change < 0 ? 110 : 910, 0.18, 0.065, "triangle");
-        text(announcement, `${statNames[event.effect.stat]} ${gateMark(event.effect)}：${num(run.player[event.effect.stat])}`);
+        text(announcement, `${statNames[event.effect.stat]} ${gateMark(event.effect)}：${compact(run.player[event.effect.stat])}`);
         break;
       case "damage": tone(124, 54, 0.17, 0.07, "triangle"); break;
       case "burst": tone(144, 75, 0.09, 0.04, "triangle"); break;
@@ -116,7 +159,14 @@ function feedback(events) {
       case "supply": text(announcement, "金色の補給箱を撃つと武器が強化されます。"); break;
       case "warden": text(announcement, "大型監視機の中心を狙え。"); break;
       case "warden-shift": text(announcement, "反対側に移動する監視機を追え。"); break;
-      case "wave": text(announcement, `第${event.wave}波`); break;
+      case "warden-down":
+        tone(410, 1070, 0.26, 0.075, "triangle");
+        text(announcement, "大型監視機を撃破しました。");
+        break;
+      case "wave":
+        saveRecord();
+        text(announcement, `第${event.wave}波`);
+        break;
     }
   }
 }
@@ -149,23 +199,62 @@ function switchMode(next) {
   clearInput();
   cancelAnimationFrame(frame);
   panelControl.hidden = true;
+  primary.hidden = mode === "choosing";
+  rewards.hidden = mode !== "choosing";
   if (mode === "paused") {
     text(panelLabel, "STANDBY");
     text(panelTitle, "一時停止");
     text(panelCopy, "準備ができたら作戦を再開できます。");
     text(primaryLabel, "再開する");
+  } else if (mode === "choosing") {
+    text(panelLabel, `WARDEN DOWN / ${two(run.bosses)}`);
+    text(panelTitle, "次の兵装を選択");
+    text(panelCopy, "部隊はそのまま。ひとつ装備して作戦を続けます。");
+    rewards.replaceChildren(...run.rewards.map(moduleButton));
+    rewards.firstElementChild.focus({ preventScroll: true });
+    return;
   } else {
-    const won = mode === "won";
-    text(panelLabel, won ? "MISSION COMPLETE" : "SIGNAL LOST");
-    text(panelTitle, won ? "作戦成功" : "作戦失敗");
-    const outcome = won ? "全6波を突破し、大型監視機を撃破しました。" :
-      run.reason === "warden" ? "大型監視機の突破を阻止できませんでした。" :
+    saveRecord();
+    text(panelLabel, "SIGNAL LOST");
+    text(panelTitle, "作戦失敗");
+    const outcome = run.reason === "warden" ? "大型監視機の突破を阻止できませんでした。" :
       run.reason === "gate" ? "ゲートをくぐり、隊員がいなくなりました。" : "敵との接触で隊員がいなくなりました。";
-    text(panelCopy, `${outcome} スコア：${salvage(run)}`);
+    text(panelCopy, `${outcome} 第${run.wave}波・${duration(run.elapsed)} ／ スコア ${salvage(run).toLocaleString("ja-JP")}`);
     text(primaryLabel, "もう一度出撃");
-    tone(won ? 520 : 220, won ? 920 : 68, 0.38, 0.085, "triangle");
+    tone(220, 68, 0.38, 0.085, "triangle");
+    render();
   }
   primary.focus({ preventScroll: true });
+}
+
+function moduleButton(id) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "reward";
+  const title = document.createElement("strong");
+  const copy = document.createElement("span");
+  text(title, `${MODULES[id].name} Lv.${run.player.modules[id] + 1}`);
+  text(copy, MODULES[id].copy);
+  button.append(title, copy);
+  bindOverlayButton(button, () => {
+    if (!selectModule(run, id)) return;
+    text(announcement, `${MODULES[id].name}を装備し、作戦を再開しました。`);
+    tone(420, 810, 0.2, 0.06, "triangle");
+    switchMode("playing");
+  });
+  return button;
+}
+
+function bindOverlayButton(button, action) {
+  let pressedIn;
+  button.addEventListener("pointerdown", () => { pressedIn = mode; });
+  button.addEventListener("pointercancel", () => { pressedIn = undefined; });
+  button.addEventListener("click", (event) => {
+    // A drag that began before the overlay opened must not choose a button on release.
+    const intentional = event.detail === 0 || pressedIn === mode;
+    pressedIn = undefined;
+    if (intentional) action();
+  });
 }
 
 function tick(now) {
@@ -187,9 +276,10 @@ function pauseOrResume() {
   else if (mode === "paused") switchMode("playing");
 }
 
-primary.addEventListener("click", () => {
+bindOverlayButton(primary, () => {
   if (mode !== "paused") {
     run = createRun();
+    saveRecord();
     view.clear();
     text(announcement, "第1波。作戦開始。");
     tone(340, 620, 0.16, 0.055, "triangle");

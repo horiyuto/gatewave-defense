@@ -1,10 +1,11 @@
+import { gateOptions, gateTime, pressure, SECTOR_WAVES, supplyCrate, waveEnemies, WAVE_TIME } from "./course.mjs";
+
 export const MAX_X = 0.83;
-export const MAX_UNITS = 32;
-export const WAVE_TIME = 12;
-export const WAVE_COUNT = 6;
-export const RUN_TIME = WAVE_TIME * WAVE_COUNT;
+export const MAX_UNITS = 1_000_000_000_000;
 export const STEP = 1 / 120;
 export const GATE_LANES = [-0.5, 0.5];
+const MAX_WEAPON = 6;
+const MAX_MODULE = 3;
 
 const GATE_Z = 1.07;
 const GATE_SPEED = 0.185;
@@ -12,57 +13,14 @@ const SHOT_SPEED = 2.45;
 
 export const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-const upgrade = (stat, op, value) => ({ stat, op, value });
-
-const groupPatterns = [
-  [[0.35, -0.46, "scout", 2], [3, 0.52, "scout", 2], [6.9, 0, "shell", 1], [9, -0.6, "scout", 2]],
-  [[0.3, 0.46, "scout", 3], [3.3, -0.36, "shell", 2], [6.4, 0.48, "dart", 2], [9.4, -0.4, "scout", 3]],
-  [[0.2, 0, "shell", 2], [3.1, 0.58, "dart", 3], [6.2, -0.5, "shell", 2], [9.4, 0, "scout", 4]],
-  [[0.25, -0.45, "dart", 3], [2.4, 0.55, "shell", 2], [5.4, 0, "shell", 3], [8.9, -0.58, "dart", 3]],
-  [[0.2, 0.55, "dart", 3], [2.6, -0.43, "shell", 3], [5.3, 0.48, "shell", 3], [8.7, 0, "dart", 4]],
-  [[0.2, -0.52, "shell", 3], [2.4, 0.52, "dart", 3], [7, 0, "warden", 1], [8.7, -0.52, "dart", 2]],
-];
-
 const enemyTypes = {
   scout: { hp: 9, speed: 0.132, radius: 0.093, impact: 1, drift: 0.035 },
   dart: { hp: 12, speed: 0.225, radius: 0.081, impact: 2, drift: 0.105 },
   shell: { hp: 28, speed: 0.121, radius: 0.14, impact: 4, drift: 0.04 },
+  weaver: { hp: 15, speed: 0.153, radius: 0.1, impact: 2, drift: 0.28 },
+  rush: { hp: 24, speed: 0.138, radius: 0.12, impact: 3, drift: 0.055 },
   warden: { hp: 690, speed: 0.067, radius: 0.32, impact: MAX_UNITS, drift: 0.09 },
 };
-
-const enemySchedule = groupPatterns.flatMap((groups, wave) =>
-  groups.flatMap(([time, lane, kind, count]) =>
-    Array.from({ length: count }, (_, i) => ({
-      time: wave * WAVE_TIME + time + i * 0.36,
-      lane: clamp(lane + (i - (count - 1) / 2) * 0.18, -0.77, 0.77),
-      kind,
-      wave,
-    })),
-  ),
-).sort((a, b) => a.time - b.time);
-
-const recruits = (value) => upgrade("units", "add", value);
-const doubleTeam = upgrade("units", "multiply", 2);
-const power = (value) => upgrade("power", "multiply", value);
-const rate = (value) => upgrade("rate", "multiply", value);
-const range = (value) => upgrade("range", "multiply", value);
-const divideTeam = upgrade("units", "divide", 2);
-const charge = (value, limit) => ({ ...recruits(value), chargeLimit: limit });
-
-const gateSchedule = [
-  [0.3, doubleTeam, recruits(2)],
-  [6.9, power(1.5), recruits(4)],
-  [13.5, charge(-4, 8), rate(1.5)],
-  [20.1, doubleTeam, range(1.35)],
-  [26.7, rate(1.5), recruits(-4)],
-  [33.3, charge(-6, 10), power(1.5)],
-  [39.9, divideTeam, rate(1.5)],
-  [46.5, doubleTeam, power(1.5)],
-  [53.1, range(1.35), recruits(-6)],
-  [59.7, power(1.5), charge(-4, 10)],
-];
-
-const crateSchedule = [[17.1, 0.61, 43], [37.3, -0.57, 86], [56.2, 0.64, 112]];
 
 const statLimits = {
   units: [0, MAX_UNITS],
@@ -71,13 +29,28 @@ const statLimits = {
   range: [1, 1.6],
 };
 
+export const MODULES = {
+  rails: { name: "双列砲", copy: "左右に追加の弾列。広い敵編成に強い。" },
+  pierce: { name: "貫通弾", copy: "弾が当たった敵を抜けて、その奥にも届く。" },
+  escort: { name: "援護ドローン", copy: "隊列の横側にいる敵を狙って援護射撃。" },
+};
+
+export function gateAtCap(player, effect) {
+  return effect.op !== "divide" && effect.value > 0 && player[effect.stat] >= statLimits[effect.stat][1];
+}
+
 function enemyFrom({ lane, kind, wave }, sequence) {
   const type = enemyTypes[kind];
-  const maxHp = Math.round(type.hp * (kind === "warden" ? 1 : 1 + 0.17 * wave));
+  const sector = Math.ceil(wave / SECTOR_WAVES);
+  const approach = kind === "warden" ? (sector % 2 ? -1 : 1) : 0;
+  const maxHp = Math.round(type.hp * (kind === "warden" && sector === 1 ? 1 : pressure(wave)));
   return {
-    kind, lane, x: kind === "warden" ? -0.54 : lane, z: 1.18, age: 0,
-    speed: type.speed * (kind === "warden" ? 1 : 1 + wave * 0.033),
+    kind, lane, x: approach ? approach * 0.54 : lane, z: 1.18, age: 0, approach,
+    speed: type.speed * (kind === "warden" ? Math.min(1.33, 1 + (sector - 1) * 0.025) :
+      Math.min(1.68, 1 + (wave - 1) * 0.033)),
     radius: type.radius, drift: type.drift, impact: type.impact,
+    lossRate: wave > 6 && kind !== "warden" ?
+      Math.min(0.16, type.impact * (0.008 + (wave - 6) * 0.00058)) : 0,
     seed: kind === "warden" ? 0 : sequence * 1.7,
     hp: maxHp, maxHp, hit: 0,
   };
@@ -86,9 +59,11 @@ function enemyFrom({ lane, kind, wave }, sequence) {
 export function createRun() {
   return {
     elapsed: 0, wave: 1, phase: "playing", reason: null,
-    player: { x: 0, aim: 0, units: 5, power: 1, rate: 2, range: 1, weapon: 0, cooldown: 0.12 },
+    player: { x: 0, aim: 0, units: 5, power: 1, rate: 2, range: 1, weapon: 0, cooldown: 0.12,
+      modules: { rails: 0, pierce: 0, escort: 0 }, supportCooldown: 0 },
     enemies: [], gates: [], crates: [], shots: [], events: [],
-    kills: 0, gatesCleared: 0, nextEnemy: 0, nextGate: 0, nextCrate: 0,
+    kills: 0, gatesCleared: 0, bosses: 0, rewards: [],
+    pendingEnemies: waveEnemies(1), enemyWave: 1, nextEnemy: 0, nextGate: 0, nextCrate: 0,
   };
 }
 
@@ -98,7 +73,15 @@ export function setAim(run, x) {
 
 export function salvage(run) {
   return run.kills * 75 + run.gatesCleared * 40 + Math.floor(run.elapsed) * 10 +
-    run.player.weapon * 150 + (run.phase === "won" ? 500 : 0);
+    run.player.weapon * 150 + run.bosses * 500;
+}
+
+export function selectModule(run, id) {
+  if (run.phase !== "choosing" || !run.rewards.includes(id)) return false;
+  run.player.modules[id]++;
+  run.rewards = [];
+  run.phase = "playing";
+  return true;
 }
 
 function applyUpgrade(player, { stat, op, value }) {
@@ -112,55 +95,114 @@ function updateShots(run, dt) {
   const { player } = run;
   for (const shot of run.shots) {
     const farZ = Math.min(shot.range, shot.z + SHOT_SPEED * dt);
-    let impact;
-    const consider = (kind, target, x, z, previousZ, radius) => {
-      if (farZ < z || shot.z > previousZ || (impact && z >= impact.z)) return;
-      if (Math.abs(shot.x - x) <= radius + shot.spread) impact = { kind, target, x, z };
+    const findImpact = () => {
+      let nearest;
+      const consider = (kind, target, x, z, previousZ, radius) => {
+        if (shot.seen?.has(target) || farZ < z || shot.z > previousZ || (nearest && z >= nearest.z)) return;
+        if (Math.abs(shot.x - x) <= radius + shot.spread) nearest = { kind, target, x, z };
+      };
+
+      for (const enemy of run.enemies) {
+        if (enemy.hp > 0) consider("enemy", enemy, enemy.x, enemy.z, enemy.previousZ, enemy.radius);
+      }
+      for (const crate of run.crates) {
+        if (crate.hp > 0) consider("crate", crate, crate.x, crate.z, crate.previousZ, 0.11);
+      }
+      for (const gate of run.gates) {
+        if (gate.z <= 0) continue;
+        const side = shot.x < 0 ? 0 : 1;
+        const effect = gate.options[side];
+        if (effect.value < effect.chargeLimit) {
+          consider("charge", effect, GATE_LANES[side], gate.z, gate.previousZ, 0.3);
+        }
+      }
+      return nearest;
     };
 
-    for (const enemy of run.enemies) {
-      if (enemy.hp > 0) consider("enemy", enemy, enemy.x, enemy.z, enemy.previousZ, enemy.radius);
-    }
-    for (const crate of run.crates) {
-      if (crate.hp > 0) consider("crate", crate, crate.x, crate.z, crate.previousZ, 0.11);
-    }
-    for (const gate of run.gates) {
-      if (gate.z <= 0) continue;
-      const side = shot.x < 0 ? 0 : 1;
-      const effect = gate.options[side];
-      if (effect.value < effect.chargeLimit) {
-        consider("charge", effect, GATE_LANES[side], gate.z, gate.previousZ, 0.3);
-      }
-    }
-
-    if (impact) {
+    let impact = findImpact();
+    while (impact) {
       const { kind, target, x, z } = impact;
-      shot.spent = true;
+      const pierces = kind === "enemy" && target.kind !== "warden" && shot.pierces > 0;
+      shot.spent = !pierces;
       if (kind === "charge") {
-        target.value = Math.min(target.chargeLimit, target.value + 2);
+        target.value = Math.min(target.chargeLimit, target.value + effectIncrement(target));
         run.events.push({ kind: "charge", x, z });
-      } else if (target.kind === "warden" && Math.abs(shot.x - x) > 0.13 + shot.spread) {
+      } else if (target.kind === "warden" && (target.shield > 0 || Math.abs(shot.x - x) > 0.13 + shot.spread)) {
         run.events.push({ kind: "armor", x: shot.x, z });
       } else {
-        const shifts = target.kind === "warden" && target.hp > target.maxHp / 2;
-        target.hp -= shot.damage;
+        const half = Math.ceil(target.maxHp / 2);
+        const shifts = target.kind === "warden" && target.hp > half && target.hp - shot.damage <= half;
+        target.hp = shifts ? half : target.hp - shot.damage;
         target.hit = 0.12;
-        if (shifts && target.hp > 0 && target.hp <= target.maxHp / 2) {
+        if (shifts) {
+          target.shield = 0.95;
           run.events.push({ kind: "warden-shift" });
         }
         if (target.hp <= 0) {
-          if (kind === "crate") player.weapon++;
-          else run.kills++;
+          if (kind === "crate") player.weapon = Math.min(MAX_WEAPON, player.weapon + 1);
+          else {
+            run.kills++;
+            if (target.kind === "warden") {
+              run.bosses++;
+              run.events.push({ kind: "warden-down" });
+            }
+          }
         }
         run.events.push({
           kind: target.hp > 0 ? "hit" : kind === "crate" ? "weapon" : "burst",
           x, z, enemy: target.kind,
         });
       }
+      if (!pierces) break;
+      shot.pierces--;
+      shot.damage *= 0.72;
+      shot.seen.add(target);
+      impact = findImpact();
     }
     shot.z = farZ;
   }
   run.shots = run.shots.filter((shot) => !shot.spent && shot.z < shot.range);
+}
+
+export function effectIncrement(effect) {
+  return effect.increment ?? 2;
+}
+
+function shoot(run, dt) {
+  const { player } = run;
+  const { units, modules } = player;
+  const force = units <= 32 ? units : 32 * (units / 32) ** 0.72;
+  const spread = Math.min(0.284, 0.065 + Math.floor((units - 1) / 5) * 0.025 + player.weapon * 0.048);
+  const beams = Math.min(9, Math.ceil(units / 4) + player.weapon);
+  const damage = (2.8 + force * 0.63) * player.power * (1 + 0.22 * player.weapon);
+  const fire = (x, width, power, trails, enhanced) => run.shots.push({
+    x, z: 0.055, spread: width, beams: trails, damage: power, range: 0.76 * player.range,
+    enhanced, pierces: modules.pierce, seen: modules.pierce ? new Set() : null,
+  });
+  player.cooldown -= dt;
+  if (player.cooldown <= 0) {
+    player.cooldown += 1 / player.rate;
+    fire(player.x, spread, damage, beams, player.weapon > 0);
+    if (modules.rails) {
+      const offset = Math.min(0.45, 0.18 + 0.055 * modules.rails + spread * 0.45);
+      for (const side of [-1, 1]) {
+        fire(clamp(player.x + side * offset, -0.92, 0.92), 0.07, damage * (0.24 + 0.12 * modules.rails), 1, true);
+      }
+    }
+    run.events.push({ kind: "shot" });
+  }
+  if (!modules.escort) return;
+  player.supportCooldown -= dt;
+  if (player.supportCooldown > 0) return;
+  let foe;
+  for (const enemy of run.enemies) {
+    const gap = Math.abs(enemy.x - player.x);
+    if (gap > 0.25 && gap < 0.76 && enemy.z < 0.76 * player.range && (!foe || enemy.z < foe.z)) foe = enemy;
+  }
+  if (foe) {
+    player.supportCooldown = 1.9 - 0.24 * modules.escort;
+    fire(foe.x, 0.084, damage * (0.5 + 0.2 * modules.escort), 2, true);
+  }
 }
 
 export function advance(run, dt, axis = 0) {
@@ -168,7 +210,7 @@ export function advance(run, dt, axis = 0) {
   run.events.length = 0;
   run.elapsed += dt;
   const { player } = run;
-  const wave = Math.min(WAVE_COUNT, 1 + Math.floor(run.elapsed / WAVE_TIME));
+  const wave = 1 + Math.floor(run.elapsed / WAVE_TIME);
   if (wave !== run.wave) {
     run.wave = wave;
     run.events.push({ kind: "wave", wave });
@@ -177,19 +219,27 @@ export function advance(run, dt, axis = 0) {
   if (axis) setAim(run, player.aim + axis * 2.55 * dt);
   player.x += clamp(player.aim - player.x, -3.25 * dt, 3.25 * dt);
 
-  while (enemySchedule[run.nextEnemy]?.time <= run.elapsed) {
-    const enemy = enemyFrom(enemySchedule[run.nextEnemy], run.nextEnemy++);
+  if (run.enemyWave < wave && run.nextEnemy >= run.pendingEnemies.length) {
+    run.enemyWave = wave;
+    run.pendingEnemies = waveEnemies(wave);
+    run.nextEnemy = 0;
+  }
+  while (run.pendingEnemies[run.nextEnemy]?.time <= run.elapsed) {
+    const enemy = enemyFrom(run.pendingEnemies[run.nextEnemy], run.nextEnemy++);
     run.enemies.push(enemy);
     if (enemy.kind === "warden") run.events.push({ kind: "warden" });
   }
-  while (gateSchedule[run.nextGate]?.[0] <= run.elapsed) {
-    const [, left, right] = gateSchedule[run.nextGate++];
+  while (gateTime(run.nextGate) <= run.elapsed) {
+    const [left, right] = gateOptions(run.nextGate++);
     run.gates.push({ z: GATE_Z, options: [{ ...left }, { ...right }], chosen: null });
   }
-  while (crateSchedule[run.nextCrate]?.[0] <= run.elapsed) {
-    const [, x, maxHp] = crateSchedule[run.nextCrate++];
-    run.crates.push({ x, z: 1.08, hp: maxHp, maxHp, hit: 0 });
-    if (run.nextCrate === 1) run.events.push({ kind: "supply" });
+  const [crateTime, crateX, crateHp] = supplyCrate(run.nextCrate);
+  if (crateTime <= run.elapsed) {
+    run.nextCrate++;
+    if (player.weapon + run.crates.length < MAX_WEAPON) {
+      run.crates.push({ x: crateX, z: 1.08, hp: crateHp, maxHp: crateHp, hit: 0 });
+      if (run.nextCrate === 1) run.events.push({ kind: "supply" });
+    }
   }
 
   for (const gate of run.gates) {
@@ -212,15 +262,17 @@ export function advance(run, dt, axis = 0) {
 
   for (const enemy of run.enemies) {
     enemy.previousZ = enemy.z;
-    enemy.z -= enemy.speed * dt;
+    enemy.z -= enemy.speed * (enemy.kind === "rush" && enemy.z < 0.53 ? 1.82 : 1) * dt;
     enemy.age += dt;
     enemy.hit = Math.max(0, enemy.hit - dt);
     if (enemy.kind === "warden") {
-      const lane = enemy.hp > enemy.maxHp / 2 ? -0.54 : 0.54;
+      enemy.shield = Math.max(0, (enemy.shield ?? 0) - dt);
+      const lane = (enemy.hp > Math.ceil(enemy.maxHp / 2) ? 1 : -1) * enemy.approach * 0.54;
       const target = lane + Math.sin(enemy.age * 1.3) * enemy.drift;
       enemy.x += clamp(target - enemy.x, -0.95 * dt, 0.95 * dt);
     } else {
-      enemy.x = clamp(enemy.lane + Math.sin(enemy.age * 2.1 + enemy.seed) * enemy.drift, -0.87, 0.87);
+      const frequency = enemy.kind === "weaver" ? 2.85 : 2.1;
+      enemy.x = clamp(enemy.lane + Math.sin(enemy.age * frequency + enemy.seed) * enemy.drift, -0.87, 0.87);
     }
   }
   for (const crate of run.crates) {
@@ -229,29 +281,18 @@ export function advance(run, dt, axis = 0) {
     crate.hit = Math.max(0, crate.hit - dt);
   }
 
-  player.cooldown -= dt;
-  if (player.cooldown <= 0) {
-    player.cooldown += 1 / player.rate;
-    run.shots.push({
-      x: player.x, z: 0.055,
-      spread: 0.065 + Math.floor((player.units - 1) / 5) * 0.025 + player.weapon * 0.048,
-      beams: Math.min(7, Math.ceil(player.units / 4) + player.weapon),
-      damage: (2.8 + player.units * 0.63) * player.power * (1 + 0.22 * player.weapon),
-      range: 0.76 * player.range,
-      enhanced: player.weapon > 0,
-    });
-    run.events.push({ kind: "shot" });
-  }
-
+  shoot(run, dt);
   updateShots(run, dt);
   run.crates = run.crates.filter((crate) => crate.hp > 0 && crate.z > 0);
 
   for (const enemy of run.enemies) {
     if (enemy.hp <= 0 || enemy.z > 0) continue;
-    const teamRadius = 0.075 + Math.floor((player.units - 1) / 7) * 0.037;
+    const teamRadius = Math.min(0.24, 0.075 + Math.floor((player.units - 1) / 7) * 0.037);
     if (enemy.kind === "warden" || Math.abs(enemy.x - player.x) <= enemy.radius + teamRadius) {
-      player.units = Math.max(0, player.units - enemy.impact);
-      run.events.push({ kind: "damage", x: player.x, z: 0 });
+      const loss = enemy.kind === "warden" ? player.units :
+        Math.min(player.units, enemy.impact + Math.floor(player.units * (enemy.lossRate ?? 0)));
+      player.units -= loss;
+      run.events.push({ kind: "damage", change: -loss, x: player.x, z: 0 });
       if (player.units === 0) {
         run.phase = "lost";
         run.reason = enemy.kind;
@@ -260,18 +301,19 @@ export function advance(run, dt, axis = 0) {
     }
   }
   run.enemies = run.enemies.filter((enemy) => enemy.hp > 0 && enemy.z > 0);
-  if (run.phase === "playing" && run.elapsed >= RUN_TIME && run.enemies.length === 0) {
-    run.phase = "won";
+  if (run.phase === "playing" && run.events.some(({ kind }) => kind === "warden-down")) {
+    run.rewards = Object.keys(MODULES).filter((id) => player.modules[id] < MAX_MODULE);
+    if (run.rewards.length) run.phase = "choosing";
   }
 }
 
 export function createPreview() {
   const run = createRun();
   run.player.units = 9;
-  run.gates.push({ z: 0.47, options: [doubleTeam, recruits(2)], chosen: null });
+  run.gates.push({ z: 0.47, options: gateOptions(0), chosen: null });
   for (const [lane, z, kind] of [[-0.58, 0.81, "scout"], [-0.27, 0.91, "scout"],
     [0.02, 0.81, "shell"], [0.32, 0.9, "scout"], [0.64, 0.8, "dart"]]) {
-    run.enemies.push({ ...enemyFrom({ lane, kind, wave: 0 }, 0), z });
+    run.enemies.push({ ...enemyFrom({ lane, kind, wave: 1 }, 0), z });
   }
   return run;
 }

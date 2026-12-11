@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#090e19">
-  <meta name="description" content="左右の強化ゲートを選び、ドローン隊で全6波を切り抜ける無料ブラウザゲーム。">
+  <meta name="description" content="左右の強化ゲートで大部隊を育て、押し寄せる敵をどこまでしのげるか挑むエンドレスゲーム。">
   <link rel="icon" href="./gatewave.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./style.css">
   <title>Gatewave Defense</title>
@@ -30,8 +30,8 @@
       <section class="console" aria-label="ゲーム">
         <div class="hud">
           <div class="wave-cell">
-            <span class="hud-label">WAVE <span id="wave-label">01 / 06</span></span>
-            <progress id="progress" max="72" value="0" aria-label="作戦の進捗"></progress>
+            <span class="hud-label">WAVE <span id="wave-label">01</span></span>
+            <progress id="progress" max="72" value="0" aria-label="現在の区画の進捗"></progress>
           </div>
           <div class="metric units"><span>隊員</span><strong id="units">05</strong></div>
           <div class="metric"><span>火力</span><strong id="power">×1</strong></div>
@@ -45,22 +45,24 @@
             <div class="panel">
               <p class="eyebrow" id="panel-label">GATEWAY / 01</p>
               <h1 id="panel-title">突破口をひらけ</h1>
-              <p class="panel-copy" id="panel-copy">左右どちらかのゲートをくぐって強化。<br>敵の群れを抜け、最後の監視機を撃破せよ。</p>
+              <p class="panel-copy" id="panel-copy">ゲートで部隊を育て、監視機を倒して先へ。<br>どこまで持ちこたえられるか挑戦しよう。</p>
               <p class="panel-control" id="panel-control">左右ドラッグ・矢印キーで移動 <span>／</span> 自動射撃</p>
               <button id="primary" class="primary" type="button"><span id="primary-label">出撃する</span><span aria-hidden="true">→</span></button>
+              <div id="rewards" class="rewards" hidden></div>
             </div>
           </div>
           <span id="announcement" class="sr-only" role="status"></span>
         </div>
         <div class="console-footer">
-          <span><i></i> 左右移動 <span class="divider">/</span> 自動射撃</span>
+          <span><i></i> <span class="score-label">TIME</span> <strong id="elapsed">00:00</strong></span>
+          <span><span class="score-label">BEST WAVE</span> <strong id="best-wave">–</strong></span>
           <span><span class="score-label">SCORE</span> <strong id="score">00000</strong></span>
         </div>
       </section>
 
       <aside class="guide" aria-labelledby="guide-title">
         <p class="eyebrow">01 / FIELD GUIDE</p>
-        <h2 id="guide-title">ゲートを選び、<br>6波を切り抜けろ。</h2>
+        <h2 id="guide-title">ゲートを選び、<br>さらに先の波へ。</h2>
         <p>隊員を増やして弾幕を広げるか、火力・連射・射程を強化するか。左右のゲートで戦い方を選ぼう。</p>
         <div class="guide-gates">
           <div class="guide-gate guide-team"><b>×2</b><span>隊員を増やす</span></div>
@@ -72,7 +74,7 @@
           <div><dt>移動</dt><dd>左右にドラッグ／<kbd>←</kbd> <kbd>→</kbd>／<kbd>A</kbd> <kbd>D</kbd></dd></div>
           <div><dt>一時停止</dt><dd><kbd>Esc</kbd> または画面上部のボタン</dd></div>
         </dl>
-        <p class="guide-note"><span>!</span> 接触すると隊員を失う。金色の補給箱は撃ち壊すと拡散砲を装備できる。</p>
+        <p class="guide-note"><span>!</span> 6波ごとの監視機を倒すと、兵装を選んで先へ進める。金色の補給箱は撃ち壊すと拡散砲になる。</p>
       </aside>
     </main>
     <noscript><p class="noscript">プレイには JavaScript を有効にしてください。</p></noscript>
