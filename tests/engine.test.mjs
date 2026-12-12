@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { advance, createRun, gateAtCap, MAX_UNITS, MAX_X, salvage, selectModule, setAim, STEP } from "../site/engine.mjs";
-import { pressure, waveEnemies } from "../site/course.mjs";
-import { compact } from "../site/view.mjs";
+import { advance, createRun, gateAtCap, gateSide, MAX_UNITS, MAX_X, salvage, selectModule, setAim, STEP } from "../site/engine.mjs";
+import { horde, pressure, waveEnemies } from "../site/course.mjs";
+import { compact, frontRowX, pointerLane } from "../site/view.mjs";
 
 function step(run, seconds, steer) {
   for (let i = 0; i < Math.ceil(seconds / STEP) && run.phase === "playing"; i++) {
@@ -218,7 +218,7 @@ test("the abbreviated army count does not round up to the cap prematurely", () =
   assert.equal(compact(MAX_UNITS), "1兆");
 });
 
-test("the actual course continues across many bosses with a growing squad and bounded active entities", () => {
+test("the actual course continues across several bosses, grows past 1,000 troops, and stays bounded", () => {
   const run = createRun();
   const rightSide = [false, false, true, false, false, true, false, true, false, false];
   let peak = 0;
@@ -243,11 +243,12 @@ test("the actual course continues across many bosses with a growing squad and bo
     peak = Math.max(peak, run.player.units);
     maxActive = Math.max(maxActive, run.enemies.length + run.gates.length + run.crates.length + run.shots.length);
   }
-  assert.ok(run.elapsed >= 1199);
-  assert.ok(run.bosses >= 10);
+  console.log(`course bot: wave ${run.wave}, bosses ${run.bosses}, peak ${peak}, active ${maxActive}, ${run.phase}`);
+  assert.ok(run.bosses >= 3);
+  assert.ok(run.wave > 18);
   assert.ok(peak >= 1000 && peak <= MAX_UNITS);
   assert.ok(Number.isSafeInteger(peak));
-  assert.ok(maxActive < 70);
+  assert.ok(maxActive < 160);
 });
 
 test("later sectors introduce new enemy roles and denser formations", () => {
@@ -257,4 +258,51 @@ test("later sectors introduce new enemy roles and denser formations", () => {
   assert.ok(later.some(({ kind }) => kind === "weaver") && later.some(({ kind }) => kind === "rush"));
   assert.ok(later.length > before.length);
   assert.ok(pressure(18) > pressure(12) && pressure(12) > pressure(6));
+});
+
+test("a touch on either half of the field steers the front row directly under the finger", () => {
+  const left = 12;
+  const width = 366;
+  for (const fraction of [0.08, 0.3, 0.49, 0.51, 0.7, 0.92]) {
+    const clientX = left + width * fraction;
+    const lane = pointerLane(clientX, left, width);
+    assert.equal(gateSide(lane), fraction < 0.5 ? 0 : 1);
+    if (Math.abs(lane) <= MAX_X) assert.ok(Math.abs(frontRowX(lane, left, width) - clientX) < 1e-9);
+  }
+  // The squad's previous position does not change where a touch sends it.
+  for (const previous of [-MAX_X, MAX_X]) {
+    const run = isolatedRun();
+    setAim(run, previous);
+    setAim(run, pointerLane(left + width * 0.3, left, width));
+    assert.ok(run.player.aim < 0);
+  }
+});
+
+test("a lane change made just before contact reaches the side shown when the gate locks", () => {
+  for (const [from, to, expected] of [[0.45, -0.45, 0], [-0.45, 0.45, 1]]) {
+    const run = isolatedRun();
+    run.player.x = run.player.aim = from;
+    const pair = gateAt(0.02, effect("units", "add", 3), effect("units", "add", 1));
+    run.gates.push(pair);
+    setAim(run, to);
+    let shown;
+    while (pair.chosen === null) {
+      shown = gateSide(run.player.x);
+      advance(run, STEP);
+    }
+    assert.equal(pair.chosen, expected);
+    assert.equal(pair.chosen, shown);
+    assert.equal(run.player.units, 5 + (expected === 0 ? 3 : 1));
+  }
+});
+
+test("hordes add more enemies, wider ranks, and shorter gaps as waves advance", () => {
+  const count = (wave) => waveEnemies(wave).length;
+  const rate = (wave) => waveEnemies(wave).length / (waveEnemies(wave).at(-1).time - waveEnemies(wave)[0].time);
+  assert.ok(count(1) >= 12 && count(1) <= 16);
+  assert.ok(count(7) > count(5) && count(13) > count(7) && count(25) > count(13));
+  assert.ok(rate(25) > rate(7) && rate(7) > rate(1));
+  assert.ok(horde(30) > horde(12) && horde(12) > horde(3));
+  const lanes = (wave) => new Set(waveEnemies(wave).map(({ time }) => time.toFixed(3))).size;
+  assert.ok(lanes(25) < count(25), "late waves spawn side-by-side ranks");
 });

@@ -20,6 +20,21 @@ const formations = [
 
 const between = (value, min, max) => Math.min(max, Math.max(min, value));
 
+export function horde(wave) {
+  return wave <= SECTOR_WAVES ? 1.25 + 0.06 * (wave - 1) : Math.min(2.8, 1.7 + 0.045 * (wave - SECTOR_WAVES));
+}
+
+const heavy = new Set(["shell", "rush"]);
+const swarmTimes = [1.7, 5.6, 10.3, 3.9];
+const swarmLanes = [0.36, -0.36, 0, -0.6, 0.6];
+
+function swarms(wave) {
+  const groups = wave < 2 ? 1 : Math.min(swarmTimes.length, 1 + Math.floor((wave - 1) / 4));
+  const kind = wave < 7 ? "scout" : wave < 13 ? "dart" : ["dart", "weaver", "scout"][wave % 3];
+  const size = Math.min(7, 3 + Math.floor(wave / 9));
+  return Array.from({ length: groups }, (_, i) => [swarmTimes[i], swarmLanes[(i + wave) % swarmLanes.length], kind, size]);
+}
+
 export function waveEnemies(wave) {
   const sector = Math.ceil(wave / SECTOR_WAVES);
   const boss = wave % SECTOR_WAVES === 0;
@@ -30,22 +45,27 @@ export function waveEnemies(wave) {
   const groups = boss && sector > 1 ? [
     ...pattern.slice(0, 3), [6.4, 0, "warden", 1], [8.9, 0.5, sector % 2 ? "weaver" : "rush", 3],
   ] : pattern;
-  return groups.flatMap(([time, lane, kind, count]) => {
-    const size = kind === "warden" ? 1 : count + Math.min(2, Math.floor((sector - 1) / 3));
-    const gap = Math.max(0.23, 0.36 - (sector - 1) * 0.018);
-    return Array.from({ length: size }, (_, i) => ({
-      time: start + time + i * gap,
-      lane: between(direction * (lane + (i - (size - 1) / 2) * 0.18), -0.79, 0.79),
-      kind,
-      wave,
-    }));
+  const gap = Math.max(0.2, 0.36 - (wave - 1) * 0.012);
+  return [...groups, ...(boss ? [] : swarms(wave))].flatMap(([time, lane, kind, count]) => {
+    const boost = heavy.has(kind) ? 1 + (horde(wave) - 1) * 0.5 : horde(wave);
+    const size = kind === "warden" ? 1 : Math.max(1, Math.round(count * boost));
+    const columns = size >= 8 && wave > 9 ? 4 : size >= 5 && wave > SECTOR_WAVES ? 3 : size >= 3 ? 2 : 1;
+    return Array.from({ length: size }, (_, i) => {
+      const column = i % columns;
+      return {
+        time: start + time + Math.floor(i / columns) * gap,
+        lane: between(direction * (lane + (column - (columns - 1) / 2) * 0.17), -0.79, 0.79),
+        kind,
+        wave,
+      };
+    });
   }).sort((a, b) => a.time - b.time);
 }
 
 export function pressure(wave) {
   if (wave <= SECTOR_WAVES) return 1 + 0.17 * (wave - 1);
-  const secondSector = 1.16 ** Math.min(6, wave - SECTOR_WAVES);
-  return Math.min(1.3e9, 1.85 * secondSector * 1.3 ** Math.min(85, Math.max(0, wave - 12)));
+  const buildUp = 2.25 ** Math.min(6, wave - SECTOR_WAVES);
+  return Math.min(1e13, 1.85 * buildUp * 1.53 ** Math.min(80, Math.max(0, wave - 12)));
 }
 
 const upgrade = (stat, op, value) => ({ stat, op, value });

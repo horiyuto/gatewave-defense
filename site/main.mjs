@@ -1,6 +1,6 @@
 import { SECTOR_WAVES, WAVE_TIME } from "./course.mjs";
-import { advance, createPreview, createRun, MAX_X, MODULES, salvage, selectModule, setAim, STEP } from "./engine.mjs";
-import { compact, createView, gateMark, num, statNames } from "./view.mjs";
+import { advance, createPreview, createRun, MODULES, salvage, selectModule, setAim, STEP } from "./engine.mjs";
+import { compact, createView, gateMark, num, pointerLane, statNames } from "./view.mjs";
 
 const byId = (id) => document.getElementById(id);
 const canvas = byId("field");
@@ -292,13 +292,18 @@ soundButton.addEventListener("click", toggleSound);
 
 canvas.addEventListener("pointerdown", (event) => {
   if (mode !== "playing" || drag || event.button !== 0) return;
-  drag = { id: event.pointerId, x: event.clientX, start: run.player.aim };
+  drag = { id: event.pointerId };
   canvas.setPointerCapture(event.pointerId);
+  steerTo(event);
 });
 canvas.addEventListener("pointermove", (event) => {
-  if (drag?.id !== event.pointerId) return;
-  setAim(run, drag.start + (event.clientX - drag.x) * (2 * MAX_X) / canvas.clientWidth);
+  if (drag?.id === event.pointerId) steerTo(event);
 });
+
+function steerTo(event) {
+  const bounds = canvas.getBoundingClientRect();
+  setAim(run, pointerLane(event.clientX, bounds.left, bounds.width));
+}
 for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
   canvas.addEventListener(name, (event) => {
     if (drag?.id === event.pointerId) drag = null;

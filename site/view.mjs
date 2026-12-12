@@ -1,5 +1,5 @@
 import { SECTOR_WAVES } from "./course.mjs";
-import { effectIncrement, gateAtCap, GATE_LANES } from "./engine.mjs";
+import { effectIncrement, gateAtCap, GATE_LANES, gateSide } from "./engine.mjs";
 
 const W = 480;
 const H = 760;
@@ -38,6 +38,17 @@ function project(x, z) {
   const scale = 0.26 + 0.74 * depth ** 1.07;
   return [CX + x * ROAD * scale, HORIZON + (FRONT - HORIZON) * depth ** 1.6, scale];
 }
+
+// Lane under a pointer at the front row, where gates are decided.
+export function pointerLane(clientX, left, width) {
+  return ((clientX - left) / width * W - CX) / ROAD;
+}
+
+export function frontRowX(lane, left, width) {
+  return left + project(lane, 0)[0] / W * width;
+}
+
+const SELECTION_RANGE = 0.62;
 
 function path(ctx, points) {
   ctx.beginPath();
@@ -119,14 +130,17 @@ function track(ctx, time, sector) {
 }
 
 function drawGate(ctx, gate, player) {
+  const targeted = gate.chosen ?? (gate.z < SELECTION_RANGE ? gateSide(player.x) : null);
   for (const [side, effect] of gate.options.entries()) {
     const [x, y, s] = project(GATE_LANES[side], gate.z);
     const charged = effect.chargeLimit !== undefined;
     const risky = effect.op === "divide" || effect.value < 0;
     const color = risky ? coral : effect.stat === "units" ? mint : lilac;
     const edge = 94;
+    const selected = targeted === side;
     ctx.save();
-    ctx.globalAlpha = gate.chosen === null ? 1 : (gate.chosen === side ? 0.8 : 0.14) * (1 + gate.z / 0.2);
+    ctx.globalAlpha = gate.chosen === null ? (targeted === null || selected ? 1 : 0.5) :
+      (selected ? 0.9 : 0.08) * Math.min(1, 1 + gate.z / 0.2);
     ctx.translate(x, y);
     ctx.scale(s, s);
 
@@ -142,6 +156,18 @@ function drawGate(ctx, gate, player) {
     line(ctx, [[-edge, 0], [-edge, -40]], color, 5);
     line(ctx, [[edge, 0], [edge, -40]], color, 5);
     line(ctx, [[-edge + 10, -117], [edge - 10, -117]], color, 3);
+    if (selected) {
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 3.5;
+      ctx.strokeRect(-edge - 4, -121, edge * 2 + 8, 123);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(-36, 8, 72, 24);
+      ctx.font = `800 16px ${sans}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#0b1626";
+      ctx.fillText(gate.chosen === null ? "▼ 通過" : "決定", 0, 20);
+    }
 
     ctx.fillStyle = "#101a2ee8";
     ctx.fillRect(-65, -105, 130, 77);
@@ -222,11 +248,15 @@ function drawCrate(ctx, crate) {
   ctx.restore();
 }
 
-function drawSquad(ctx, player, elapsed, preview) {
+function drawSquad(ctx, player, elapsed, preview, gate) {
   const z = preview ? 0.38 : 0;
-  const visible = Math.min(49, player.units);
+  const visible = Math.min(35, player.units);
   const rows = Math.ceil(visible / 7);
   const reserves = player.units > visible;
+  if (gate && !preview && player.units > 0) {
+    line(ctx, [project(player.x, 0.012), project(player.x, Math.max(0.02, gate.z))], "#ffffffaa", 1.6);
+    line(ctx, [project(0, 0.02), project(0, Math.min(SELECTION_RANGE, gate.z + 0.08))], "#ffffff44", 2);
+  }
   if (reserves) {
     const [x, y] = project(player.x, z - 0.09);
     const density = Math.min(6, Math.floor(Math.log10(player.units)));
@@ -248,7 +278,7 @@ function drawSquad(ctx, player, elapsed, preview) {
     const count = Math.min(7, visible - row * 7);
     for (let i = 0; i < count; i++) {
       const offset = (i - (count - 1) / 2) * spacing;
-      const [x, y, s] = project(player.x + offset, z - row * 0.032);
+      const [x, y, s] = project(player.x + offset, z - row * 0.026);
       const bob = Math.sin(elapsed * 8 + row + i * 0.7) * 1.4;
       const accent = reserves && row % 3 === 2 ? lilac : player.weapon ? amber : mint;
       ctx.save();
@@ -270,7 +300,7 @@ function drawSquad(ctx, player, elapsed, preview) {
       poly(ctx, [[dx - 13, dy - 7], [dx, dy - 23], [dx + 13, dy - 7], [dx, dy - 2]], "#3b3264", lilac, 2);
     }
   }
-  const [x, y] = project(player.x, z - rows * 0.032);
+  const [x, y] = project(player.x, z - rows * 0.026);
   line(ctx, [[x - 10, y + 9], [x, y + 13], [x + 10, y + 9]], "#bffff099", 2);
 }
 
@@ -360,7 +390,8 @@ export function createView(canvas) {
     ];
     scenery.sort(([a], [b]) => b.z - a.z);
     for (const [item, paint] of scenery) paint(ctx, item, run.player);
-    drawSquad(ctx, run.player, reducedMotion.matches ? 0 : time, preview);
+    const approaching = run.gates.find(({ chosen, z }) => chosen === null && z > 0 && z < SELECTION_RANGE);
+    drawSquad(ctx, run.player, reducedMotion.matches ? 0 : time, preview, approaching);
 
     particles = particles.filter((p) => time - p.time < 0.38);
     for (const p of particles) {

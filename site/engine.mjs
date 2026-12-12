@@ -22,6 +22,8 @@ const enemyTypes = {
   warden: { hp: 690, speed: 0.067, radius: 0.32, impact: MAX_UNITS, drift: 0.09 },
 };
 
+export const gateSide = (x) => (x < 0 ? 0 : 1);
+
 const statLimits = {
   units: [0, MAX_UNITS],
   power: [1, 12],
@@ -43,14 +45,15 @@ function enemyFrom({ lane, kind, wave }, sequence) {
   const type = enemyTypes[kind];
   const sector = Math.ceil(wave / SECTOR_WAVES);
   const approach = kind === "warden" ? (sector % 2 ? -1 : 1) : 0;
-  const maxHp = Math.round(type.hp * (kind === "warden" && sector === 1 ? 1 : pressure(wave)));
+  const maxHp = Math.round(kind === "warden" && sector > 1 ? 300 * pressure(wave) :
+    type.hp * (kind === "warden" ? 1 : pressure(wave)));
   return {
     kind, lane, x: approach ? approach * 0.54 : lane, z: 1.18, age: 0, approach,
     speed: type.speed * (kind === "warden" ? Math.min(1.33, 1 + (sector - 1) * 0.025) :
       Math.min(1.68, 1 + (wave - 1) * 0.033)),
     radius: type.radius, drift: type.drift, impact: type.impact,
     lossRate: wave > 6 && kind !== "warden" ?
-      Math.min(0.16, type.impact * (0.008 + (wave - 6) * 0.00058)) : 0,
+      Math.min(0.22, type.impact * (0.012 + (wave - 6) * 0.0011)) : 0,
     seed: kind === "warden" ? 0 : sequence * 1.7,
     hp: maxHp, maxHp, hit: 0,
   };
@@ -216,8 +219,8 @@ export function advance(run, dt, axis = 0) {
     run.events.push({ kind: "wave", wave });
   }
 
-  if (axis) setAim(run, player.aim + axis * 2.55 * dt);
-  player.x += clamp(player.aim - player.x, -3.25 * dt, 3.25 * dt);
+  if (axis) setAim(run, player.aim + axis * 2.9 * dt);
+  player.x += clamp(player.aim - player.x, -7 * dt, 7 * dt);
 
   if (run.enemyWave < wave && run.nextEnemy >= run.pendingEnemies.length) {
     run.enemyWave = wave;
@@ -246,7 +249,7 @@ export function advance(run, dt, axis = 0) {
     gate.previousZ = gate.z;
     gate.z -= GATE_SPEED * dt;
     if (gate.z <= 0 && gate.chosen === null) {
-      gate.chosen = player.x < 0 ? 0 : 1;
+      gate.chosen = gateSide(player.x);
       const effect = gate.options[gate.chosen];
       const change = applyUpgrade(player, effect);
       run.gatesCleared++;
