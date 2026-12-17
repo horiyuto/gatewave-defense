@@ -1,5 +1,5 @@
 import { SECTOR_WAVES } from "./course.mjs";
-import { effectIncrement, gateAtCap, GATE_LANES, gateSide } from "./engine.mjs";
+import { CHAIN_TIME, effectIncrement, gateAtCap, GATE_LANES, gateResult, gateSide } from "./engine.mjs";
 
 const W = 480;
 const H = 760;
@@ -74,55 +74,102 @@ function line(ctx, points, stroke, weight = 1) {
   ctx.stroke();
 }
 
-const districtGlow = ["#62bfdf", "#af8aff", "#f29e73", "#66dfb9"];
+const districts = [
+  ["#ff718c", "#ffdf91", "#55dcff"],
+  ["#9653ff", "#ffc5ff", "#bc99ff"],
+  ["#fc633f", "#fff59d", "#ffb474"],
+  ["#1698b6", "#dcfff5", "#66dfb9"],
+];
 
-function track(ctx, time, sector) {
+function skyline(ctx, [dusk, dawn, neon]) {
   const sky = ctx.createLinearGradient(0, 0, 0, H);
-  sky.addColorStop(0, "#102136");
-  sky.addColorStop(0.2, "#223b55");
-  sky.addColorStop(0.54, "#111e34");
-  sky.addColorStop(1, "#0b1528");
+  sky.addColorStop(0, "#080e29");
+  sky.addColorStop(0.11, "#382361");
+  sky.addColorStop(0.19, dusk);
+  sky.addColorStop(0.33, "#211b48");
+  sky.addColorStop(0.75, "#070e21");
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, W, H);
-
-  const glow = ctx.createRadialGradient(CX, HORIZON, 0, CX, HORIZON, 151);
-  const district = districtGlow[(sector - 1) % districtGlow.length];
-  glow.addColorStop(0, `${district}56`);
-  glow.addColorStop(1, `${district}00`);
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, W, HORIZON + 118);
-
-  for (let i = 0; i < 21; i++) {
-    const x = i * 24 - 8;
-    const h = 16 + (i * 43 % 74);
-    ctx.fillStyle = i % 2 ? "#13233a" : "#182b43";
-    ctx.fillRect(x, HORIZON - h, 17 + (i % 3) * 4, h + 13);
-    ctx.fillStyle = i % 5 === 0 ? "#65daca91" : "#4f748d7a";
-    for (let j = 0; j < h - 9; j += 12) ctx.fillRect(x + 4, HORIZON - h + j + 5, 3, 2);
+  for (let i = 1; i < 90; i++) {
+    ctx.fillStyle = i % 4 ? "#ffffff60" : "#ffffffbb";
+    ctx.fillRect(i * 137 % W, (i * i * 13 + i * 7) % 103, i % 4 ? 1 : 2, 1.5);
   }
-  line(ctx, [[0, HORIZON], [W, HORIZON]], "#65a5b88a");
+  const glow = ctx.createRadialGradient(CX, 111, 25, CX, 111, 150);
+  glow.addColorStop(0, dusk);
+  glow.addColorStop(1, `${dusk}00`);
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, W, 260);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(CX, 103, 60, 0, Math.PI * 2);
+  ctx.clip();
+  const sun = ctx.createLinearGradient(0, 43, 0, 150);
+  sun.addColorStop(0, dawn);
+  sun.addColorStop(1, dusk);
+  ctx.fillStyle = sun;
+  ctx.fillRect(180, 42, 120, 45);
+  for (let i = 0; i < 6; i++) ctx.fillRect(180, 89 + i * 11, 120, 9 - i);
+  ctx.restore();
+  for (const side of [-1, 1]) {
+    ctx.save();
+    ctx.translate(CX, HORIZON);
+    ctx.scale(side, 1);
+    for (let i = 0; i < 22; i++) {
+      const x = 18 + i * 11;
+      const h = 7 + x * ((i * 13 + side * 3 + 19) % 19) / 42;
+      ctx.fillStyle = "#302458bb";
+      ctx.fillRect(x, -h, 14, h);
+    }
+    for (let i = 0; i < 11; i++) {
+      const x = 57 + i * 18;
+      const h = 11 + x * ((i * 7 + side + 11) % 11) / 22;
+      ctx.fillStyle = "#0d1531";
+      ctx.fillRect(x, -h, 21, h + 10);
+      ctx.fillRect(x + 5, -h - 6, 10, 7);
+      ctx.fillStyle = i % 3 ? neon : dusk;
+      ctx.fillRect(x, -h, 2, h * 0.56);
+      for (let j = 6; j < h; j += 7) {
+        ctx.fillStyle = j % 3 ? `${neon}66` : `${dawn}bb`;
+        ctx.fillRect(x + 6, j - h, j % 2 ? 3 : 8, 2);
+      }
+    }
+    for (let i = 0; i < 19; i++) {
+      const x = 55 + i * 11;
+      ctx.fillStyle = i % 2 ? "#0d1531" : "#111938";
+      ctx.fillRect(x, 9, 11, 88 + i * 15);
+      ctx.fillStyle = `${neon}44`;
+      ctx.fillRect(x, 10, 2, 23 + (i * 41 % 107));
+    }
+    ctx.restore();
+  }
+  line(ctx, [[0, HORIZON], [W, HORIZON]], neon, 2);
+}
 
+function track(ctx, time, neon) {
   const farLeft = project(-1, 1.24);
   const farRight = project(1, 1.24);
   const nearLeft = project(-1, -0.29);
   const nearRight = project(1, -0.29);
   const roadFade = ctx.createLinearGradient(0, HORIZON, 0, H);
-  roadFade.addColorStop(0, "#2a4260");
-  roadFade.addColorStop(1, "#182843");
+  roadFade.addColorStop(0, "#53417c");
+  roadFade.addColorStop(0.35, "#1a2750");
+  roadFade.addColorStop(1, "#0c142f");
   poly(ctx, [farLeft.slice(0, 2), farRight.slice(0, 2), nearRight.slice(0, 2), nearLeft.slice(0, 2)], roadFade);
 
   for (const x of [-1.17, -1.055, -1, -0.5, 0.5, 1, 1.055, 1.17]) {
-    line(ctx, [project(x, 1.24), project(x, -0.29)], Math.abs(x) === 1 ? "#6acbd0" : "#50789058", Math.abs(x) === 1 ? 2 : 1);
+    const rail = [project(x, 1.24), project(x, -0.29)];
+    if (Math.abs(x) === 1) line(ctx, rail, `${neon}33`, 10);
+    line(ctx, rail, Math.abs(x) === 1 ? neon : `${neon}40`, Math.abs(x) === 1 ? 2 : 1);
   }
 
   const flow = (time * 0.19) % 0.155;
   for (let i = 0; i < 11; i++) {
     const z = 1.24 - i * 0.155 - flow;
     const [, , s] = project(0, z);
-    line(ctx, [project(-0.99, z), project(0.99, z)], "#678eac33", Math.max(0.8, 1.55 * s));
+    line(ctx, [project(-0.99, z), project(0.99, z)], `${neon}38`, Math.max(0.8, 1.55 * s));
     line(ctx, [project(0, z), project(0, z - 0.055)], "#a2bed677", 2 * s);
     for (const side of [-1, 1]) {
-      line(ctx, [project(side * 1.055, z), project(side * 1.16, z)], "#4c8ca974", 2 * s);
+      line(ctx, [project(side * 1.055, z), project(side * 1.16, z)], neon, 3 * s);
       line(ctx, [project(side * 1.025, z), project(side * 1.025, z - 0.024)], i % 3 === 0 ? mint : "#65a2ca", 2.8 * s);
     }
   }
@@ -139,7 +186,14 @@ function drawGate(ctx, gate, player) {
     const edge = 94;
     const selected = targeted === side;
     ctx.save();
-    ctx.globalAlpha = gate.chosen === null ? (targeted === null || selected ? 1 : 0.5) :
+    if (selected && gate.chosen === null) {
+      const outer = side ? 1 : -1;
+      const beam = ctx.createLinearGradient(0, y, 0, FRONT);
+      beam.addColorStop(0, `${color}48`);
+      beam.addColorStop(1, `${color}08`);
+      poly(ctx, [project(0, gate.z), project(outer, gate.z), project(outer, 0), project(0, 0)], beam);
+    }
+    ctx.globalAlpha = gate.chosen === null ? (targeted === null || selected ? 1 : 0.86) :
       (selected ? 0.9 : 0.08) * Math.min(1, 1 + gate.z / 0.2);
     ctx.translate(x, y);
     ctx.scale(s, s);
@@ -170,7 +224,7 @@ function drawGate(ctx, gate, player) {
     }
 
     ctx.fillStyle = "#101a2ee8";
-    ctx.fillRect(-65, -105, 130, 77);
+    ctx.fillRect(-77, -108, 154, 80);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.font = `800 41px ${mono}`;
@@ -178,7 +232,9 @@ function drawGate(ctx, gate, player) {
     ctx.fillText(gateAtCap(player, effect) ? "上限" : gateMark(effect), 0, -78, 123);
     ctx.font = `750 21px ${sans}`;
     ctx.fillStyle = "#f4f8ff";
-    ctx.fillText(statNames[effect.stat], 0, -45);
+    const result = gateResult(player, effect);
+    const label = gate.chosen === null ? `${statNames[effect.stat]} → ${compact(result)}` : statNames[effect.stat];
+    ctx.fillText(label, 0, -45, 150);
     if (charged) {
       ctx.fillStyle = "#1c2032";
       ctx.fillRect(-53, -29, 106, 23);
@@ -220,6 +276,9 @@ function drawEnemy(ctx, enemy) {
   ctx.translate(x, y);
   ctx.scale(scale, scale);
   shadow(ctx, width * 1.12);
+  for (const side of [-1, 1]) {
+    poly(ctx, [[side * width, -14], [side * width * 1.18, top - 6], [side * width * 0.46, top + 9]], "#702f55", color, 1.7);
+  }
   if (large || shell || rush || weaver) {
     for (const side of [-1, 1]) {
       poly(ctx, [[side * width, 0], [side * (width + 12), -14], [side * (width - 5), top + 8], [side * (width - 18), -18]], "#312538", color, 2);
@@ -228,7 +287,11 @@ function drawEnemy(ctx, enemy) {
   poly(ctx, [[-width, -17], [-width * 0.7, top + 7], [0, top], [width * 0.7, top + 7], [width, -17], [width * 0.63, -4], [-width * 0.63, -4]], enemy.hit > 0 ? "#613447" : "#38263c", color, large ? 3 : 2);
   poly(ctx, [[-width * 0.56, -23], [0, top + 10], [width * 0.56, -23], [0, -13]], "#5d3846", `${color}99`);
   if (large) poly(ctx, [[-17, -35], [0, -52], [17, -35], [0, -18]], "#ffe2a6", color, 3);
-  else line(ctx, [[-width * 0.32, -20], [width * 0.32, -20]], color, 4);
+  else {
+    line(ctx, [[-width * 0.57, -23], [0, -17], [width * 0.57, -23]], color, 5);
+    ctx.fillStyle = "#fff9e8";
+    ctx.fillRect(-3, -21, 6, 6);
+  }
   if (rush && enemy.z < 0.53) line(ctx, [[0, 3], [0, 21]], "#ffbb7655", 5);
   if (large || enemy.hp < enemy.maxHp) meter(ctx, enemy.hp / enemy.maxHp, large ? 139 : 39, top - 15, color);
   ctx.restore();
@@ -285,7 +348,8 @@ function drawSquad(ctx, player, elapsed, preview, gate) {
       ctx.translate(x, y + bob);
       ctx.scale(s, s);
       shadow(ctx, 11);
-      poly(ctx, [[-11, -6], [-10, -20], [-4, -26], [4, -26], [10, -20], [11, -6], [0, -10]], "#1d4554", accent, 1.5);
+      poly(ctx, [[-5, -6], [0, 15 + bob * 3], [5, -6]], `${accent}88`);
+      poly(ctx, [[-10, -3], [-8, -17], [0, -31], [8, -17], [10, -3], [0, -9]], "#16445c", accent, 1.8);
       poly(ctx, [[-4, -16], [0, -22], [4, -16], [0, -12]], "#e6fff6");
       line(ctx, [[-7, -5], [-7, -1]], accent, 2);
       line(ctx, [[7, -5], [7, -1]], accent, 2);
@@ -309,6 +373,7 @@ function drawShot(ctx, shot) {
     const x = shot.x + (shot.beams === 1 ? 0 : (2 * i / (shot.beams - 1) - 1) * shot.spread * 0.8);
     const [px, py, s] = project(x, shot.z);
     const [tx, ty] = project(x, Math.max(0.03, shot.z - 0.061));
+    line(ctx, [[tx, ty], [px, py]], shot.enhanced ? "#ffbd6433" : "#69ffdc33", 11 * s);
     line(ctx, [[tx, ty], [px, py]], shot.enhanced ? "#ffbd6487" : "#69ffdc7f", 5 * s);
     line(ctx, [[tx, ty], [px, py]], shot.enhanced ? "#fff1bd" : "#e0fff3", 2.3 * s);
   }
@@ -318,6 +383,8 @@ export function createView(canvas) {
   const ctx = canvas.getContext("2d", { alpha: false });
   if (!ctx) throw new Error("Canvas 2D is not available.");
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  const backdrop = document.createElement("canvas");
+  let palette;
   let particles = [];
   let message = null;
   let flash = 0;
@@ -327,6 +394,7 @@ export function createView(canvas) {
     const ratio = Math.min(devicePixelRatio || 1, 2);
     canvas.width = Math.max(1, Math.round(canvas.clientWidth * ratio));
     canvas.height = Math.max(1, Math.round(canvas.clientHeight * ratio));
+    palette = null;
   }
 
   function clear() {
@@ -381,7 +449,17 @@ export function createView(canvas) {
   function draw(run, preview = false) {
     const time = run.elapsed;
     ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
-    track(ctx, reducedMotion.matches ? 0 : time, Math.ceil(run.wave / SECTOR_WAVES));
+    const district = districts[Math.floor((run.wave - 1) / SECTOR_WAVES) % districts.length];
+    if (palette !== district) {
+      backdrop.width = canvas.width;
+      backdrop.height = canvas.height;
+      const sky = backdrop.getContext("2d");
+      sky.scale(canvas.width / W, canvas.height / H);
+      skyline(sky, district);
+      palette = district;
+    }
+    ctx.drawImage(backdrop, 0, 0, W, H);
+    track(ctx, reducedMotion.matches ? 0 : time, district[2]);
     for (const shot of run.shots) drawShot(ctx, shot);
     const scenery = [
       ...run.gates.map((item) => [item, drawGate]),
@@ -397,10 +475,21 @@ export function createView(canvas) {
     for (const p of particles) {
       const age = time - p.time;
       ctx.globalAlpha = 1 - age / 0.38;
-      ctx.fillStyle = p.color;
-      ctx.fillRect(p.x + p.vx * age, p.y + p.vy * age + age * age * 130, 3, 3);
+      const x = p.x + p.vx * age;
+      const y = p.y + p.vy * age + age * age * 130;
+      line(ctx, [[x, y], [x + p.vx * 0.065, y + p.vy * 0.065]], p.color, 3);
     }
     ctx.globalAlpha = 1;
+    if (run.chain > 0) {
+      ctx.fillStyle = "#0b1129ef";
+      ctx.fillRect(319, 13, 145, 38);
+      ctx.fillStyle = amber;
+      ctx.font = `800 20px ${mono}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`CHAIN ×${run.chain}`, 391, 31, 136);
+      ctx.fillRect(319, 48, 145 * (run.chainUntil - time) / CHAIN_TIME, 3);
+    }
     if (!reducedMotion.matches && flash > time) {
       ctx.strokeStyle = flashColor;
       ctx.globalAlpha = (flash - time) * 2.7;

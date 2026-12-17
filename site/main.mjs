@@ -149,7 +149,13 @@ function feedback(events) {
         text(announcement, `${statNames[event.effect.stat]} ${gateMark(event.effect)}：${compact(run.player[event.effect.stat])}`);
         break;
       case "damage": tone(124, 54, 0.17, 0.07, "triangle"); break;
-      case "burst": tone(144, 75, 0.09, 0.04, "triangle"); break;
+      case "burst":
+        tone(144, 75, 0.09, 0.04, "triangle");
+        if (event.chain >= 2) {
+          const pitch = [392, 494, 587, 784, 988][Math.min(event.chain, 6) - 2];
+          tone(pitch, pitch * 1.02, 0.16, 0.038);
+        }
+        break;
       case "shot": tone(540, 160, 0.06, 0.024); break;
       case "charge": tone(620, 780, 0.07, 0.025); break;
       case "weapon":
@@ -157,7 +163,10 @@ function feedback(events) {
         text(announcement, "補給箱を回収。拡散砲を装備しました。");
         break;
       case "supply": text(announcement, "金色の補給箱を撃つと武器が強化されます。"); break;
-      case "warden": text(announcement, "大型監視機の中心を狙え。"); break;
+      case "warden":
+        tone(196, 98, 0.55, 0.08, "triangle");
+        text(announcement, "大型監視機の中心を狙え。");
+        break;
       case "warden-shift": text(announcement, "反対側に移動する監視機を追え。"); break;
       case "warden-down":
         tone(410, 1070, 0.26, 0.075, "triangle");
@@ -219,7 +228,7 @@ function switchMode(next) {
     text(panelTitle, "作戦失敗");
     const outcome = run.reason === "warden" ? "大型監視機の突破を阻止できませんでした。" :
       run.reason === "gate" ? "ゲートをくぐり、隊員がいなくなりました。" : "敵との接触で隊員がいなくなりました。";
-    text(panelCopy, `${outcome} 第${run.wave}波・${duration(run.elapsed)} ／ スコア ${salvage(run).toLocaleString("ja-JP")}`);
+    text(panelCopy, `${outcome} 第${run.wave}波・${duration(run.elapsed)} ／ スコア ${salvage(run).toLocaleString("ja-JP")} ／ 最大${run.bestChain}連続撃破`);
     text(primaryLabel, "もう一度出撃");
     tone(220, 68, 0.38, 0.085, "triangle");
     render();
@@ -320,7 +329,9 @@ document.addEventListener("keydown", (event) => {
   }
 });
 document.addEventListener("keyup", (event) => held.delete(event.code));
-window.addEventListener("blur", clearInput);
+window.addEventListener("blur", () => {
+  if (mode === "playing") switchMode("paused");
+});
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && mode === "playing") switchMode("paused");
 });

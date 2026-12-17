@@ -3,6 +3,7 @@ import { gateOptions, gateTime, pressure, SECTOR_WAVES, supplyCrate, waveEnemies
 export const MAX_X = 0.83;
 export const MAX_UNITS = 1_000_000_000_000;
 export const STEP = 1 / 120;
+export const CHAIN_TIME = 4;
 export const GATE_LANES = [-0.5, 0.5];
 const MAX_WEAPON = 6;
 const MAX_MODULE = 3;
@@ -66,6 +67,7 @@ export function createRun() {
       modules: { rails: 0, pierce: 0, escort: 0 }, supportCooldown: 0 },
     enemies: [], gates: [], crates: [], shots: [], events: [],
     kills: 0, gatesCleared: 0, bosses: 0, rewards: [],
+    chain: 0, bestChain: 0, chainUntil: 0, bonus: 0,
     pendingEnemies: waveEnemies(1), enemyWave: 1, nextEnemy: 0, nextGate: 0, nextCrate: 0,
   };
 }
@@ -76,7 +78,7 @@ export function setAim(run, x) {
 
 export function salvage(run) {
   return run.kills * 75 + run.gatesCleared * 40 + Math.floor(run.elapsed) * 10 +
-    run.player.weapon * 150 + run.bosses * 500;
+    run.player.weapon * 150 + run.bosses * 500 + run.bonus;
 }
 
 export function selectModule(run, id) {
@@ -87,11 +89,10 @@ export function selectModule(run, id) {
   return true;
 }
 
-function applyUpgrade(player, { stat, op, value }) {
-  const before = player[stat];
-  const result = op === "multiply" ? before * value : op === "divide" ? before / value : before + value;
-  player[stat] = clamp(stat === "units" ? Math.floor(result) : result, ...statLimits[stat]);
-  return player[stat] - before;
+export function gateResult(player, { stat, op, value }) {
+  const current = player[stat];
+  const result = op === "multiply" ? current * value : op === "divide" ? current / value : current + value;
+  return clamp(stat === "units" ? Math.floor(result) : result, ...statLimits[stat]);
 }
 
 function updateShots(run, dt) {
@@ -145,6 +146,10 @@ function updateShots(run, dt) {
           if (kind === "crate") player.weapon = Math.min(MAX_WEAPON, player.weapon + 1);
           else {
             run.kills++;
+            run.chain++;
+            run.bestChain = Math.max(run.bestChain, run.chain);
+            run.chainUntil = run.elapsed + CHAIN_TIME;
+            run.bonus += Math.min(5, run.chain - 1) * 15;
             if (target.kind === "warden") {
               run.bosses++;
               run.events.push({ kind: "warden-down" });
@@ -153,7 +158,7 @@ function updateShots(run, dt) {
         }
         run.events.push({
           kind: target.hp > 0 ? "hit" : kind === "crate" ? "weapon" : "burst",
-          x, z, enemy: target.kind,
+          x, z, enemy: target.kind, chain: run.chain,
         });
       }
       if (!pierces) break;
@@ -212,6 +217,7 @@ export function advance(run, dt, axis = 0) {
   if (run.phase !== "playing") return;
   run.events.length = 0;
   run.elapsed += dt;
+  if (run.elapsed > run.chainUntil) run.chain = 0;
   const { player } = run;
   const wave = 1 + Math.floor(run.elapsed / WAVE_TIME);
   if (wave !== run.wave) {
@@ -251,7 +257,9 @@ export function advance(run, dt, axis = 0) {
     if (gate.z <= 0 && gate.chosen === null) {
       gate.chosen = gateSide(player.x);
       const effect = gate.options[gate.chosen];
-      const change = applyUpgrade(player, effect);
+      const next = gateResult(player, effect);
+      const change = next - player[effect.stat];
+      player[effect.stat] = next;
       run.gatesCleared++;
       run.events.push({ kind: "gate", effect, change, x: player.x, z: 0 });
       if (player.units === 0) {
@@ -312,8 +320,7 @@ export function advance(run, dt, axis = 0) {
 
 export function createPreview() {
   const run = createRun();
-  run.player.units = 9;
-  run.gates.push({ z: 0.47, options: gateOptions(0), chosen: null });
+  run.gates.push({ z: 0.58, options: gateOptions(0), chosen: null });
   for (const [lane, z, kind] of [[-0.58, 0.81, "scout"], [-0.27, 0.91, "scout"],
     [0.02, 0.81, "shell"], [0.32, 0.9, "scout"], [0.64, 0.8, "dart"]]) {
     run.enemies.push({ ...enemyFrom({ lane, kind, wave: 1 }, 0), z });
