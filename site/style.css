@@ -15,9 +15,11 @@
 
 body {
   margin: 0;
+  min-height: 100svh;
   min-width: 280px;
   background:
-    radial-gradient(ellipse at 32% 5%, #17273e 0%, transparent 58%),
+    radial-gradient(ellipse at 30% 20%, #302453 0%, transparent 56%),
+    radial-gradient(ellipse at 75% 85%, #102b3c 0%, transparent 55%),
     var(--page);
   color: var(--text);
 }
@@ -52,6 +54,8 @@ button:focus-visible, a:focus-visible, canvas:focus-visible {
   text-decoration: none;
   letter-spacing: 0.06em;
 }
+.console:has(#field:focus-visible) #field { outline: none; }
+.console:has(#field:focus-visible) { border-color: var(--mint); }
 
 .brand b { color: var(--mint); }
 .brand small { display: block; margin-top: 4px; color: var(--muted); font: 600 10px/1.2 system-ui, sans-serif; letter-spacing: 0.12em; }
@@ -168,7 +172,7 @@ progress::-moz-progress-bar { background: var(--mint); }
   padding: clamp(15px, 4.65vw, 25px);
   border: 1px solid #456077;
   border-radius: 12px;
-  background: linear-gradient(130deg, #1a2a3df7, #101828fc 62%);
+  background: linear-gradient(125deg, #252443fa, #0c172bfc 74%);
   box-shadow: inset 0 1px #ffffff10, 0 12px 30px #0408129c;
 }
 
@@ -188,7 +192,7 @@ progress::-moz-progress-bar { background: var(--mint); }
   padding: 9px 14px;
   border: 0;
   border-radius: 7px;
-  background: var(--mint);
+  background: linear-gradient(110deg, var(--mint), #64dfff);
   color: #092521;
   box-shadow: 0 4px 19px #48f4ca2a;
   cursor: pointer;
@@ -264,4 +268,15 @@ progress::-moz-progress-bar { background: var(--mint); }
   .wave-cell { padding-inline: 6px; }
   .hud-label, .metric span { font-size: 9px; }
   .overlay { padding: 8px; }
+}
+
+@media (max-height: 700px) {
+  .masthead { min-height: 50px; }
+  .hud { min-height: 48px; }
+  .console-footer { min-height: 29px; }
+  .arena { height: clamp(322px, calc(100svh - 132px - env(safe-area-inset-top) - env(safe-area-inset-bottom)), 568px); }
+  .panel { padding: 12px; }
+  .panel-control, .panel-copy, .primary { margin-top: 6px; }
+  .panel .eyebrow { display: none; }
+  .panel h1 { font-size: 22px; }
 }

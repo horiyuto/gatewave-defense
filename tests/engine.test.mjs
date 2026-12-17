@@ -31,6 +31,24 @@ function enemyAt(x, z, extra) {
   };
 }
 
+test("chains reward quick kills, cap the bonus, and expire without losing points", () => {
+  const run = isolatedRun();
+  run.player.rate = 8;
+  const kill = () => {
+    run.enemies.push(enemyAt(0, 0.12, { hp: 1 }));
+    step(run, 0.2);
+  };
+  for (let i = 0; i < 7; i++) kill();
+  assert.equal(run.chain, 7);
+  assert.equal(salvage(run), 7 * 75 + 10 + 15 + 30 + 45 + 60 + 75 + 75);
+  step(run, 4);
+  assert.equal(run.chain, 0);
+  kill();
+  assert.equal(run.chain, 1);
+  assert.equal(run.bestChain, 7);
+  assert.equal(run.bonus, 300);
+});
+
 test("the first real pair applies the chosen side only once", () => {
   for (const [aim, count] of [[-0.5, 10], [0.5, 7], [0, 7]]) {
     const run = createRun();
