@@ -1,5 +1,5 @@
 import { SECTOR_WAVES } from "./course.mjs";
-import { CHAIN_TIME, effectIncrement, gateAtCap, GATE_LANES, gateResult, gateSide } from "./engine.mjs";
+import { CHAIN_GOAL, CHAIN_TIME, effectIncrement, gateAtCap, GATE_LANES, gateResult, gateSide } from "./engine.mjs";
 
 const W = 480;
 const H = 760;
@@ -389,6 +389,7 @@ export function createView(canvas) {
   let message = null;
   let flash = 0;
   let flashColor = mint;
+  let chainGoalUntil = 0;
 
   function resize() {
     const ratio = Math.min(devicePixelRatio || 1, 2);
@@ -401,6 +402,7 @@ export function createView(canvas) {
     particles = [];
     message = null;
     flash = 0;
+    chainGoalUntil = 0;
   }
 
   function events(list, time) {
@@ -423,6 +425,7 @@ export function createView(canvas) {
         continue;
       }
       if (kind === "shot") continue;
+      if (kind === "burst" && event.chain === CHAIN_GOAL) chainGoalUntil = time + 1.65;
       const color = kind === "damage" ? coral : kind === "weapon" || kind === "charge" ? amber : kind === "armor" ? lilac : mint;
       if (kind === "gate" || kind === "weapon" || kind === "damage") {
         flash = time + 0.16;
@@ -481,14 +484,19 @@ export function createView(canvas) {
     }
     ctx.globalAlpha = 1;
     if (run.chain > 0) {
-      ctx.fillStyle = "#0b1129ef";
-      ctx.fillRect(319, 13, 145, 38);
-      ctx.fillStyle = amber;
+      const celebrated = time < chainGoalUntil;
+      ctx.fillStyle = celebrated ? amber : "#0b1129ef";
+      ctx.fillRect(319, 13, 145, celebrated ? 59 : 38);
+      ctx.fillStyle = celebrated ? "#1e1724" : amber;
       ctx.font = `800 20px ${mono}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(`CHAIN ×${run.chain}`, 391, 31, 136);
       ctx.fillRect(319, 48, 145 * (run.chainUntil - time) / CHAIN_TIME, 3);
+      if (celebrated) {
+        ctx.font = `800 16px ${sans}`;
+        ctx.fillText("目標達成！", 391, 62, 136);
+      }
     }
     if (!reducedMotion.matches && flash > time) {
       ctx.strokeStyle = flashColor;

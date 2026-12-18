@@ -17,8 +17,9 @@
         <span>GATEWAVE <b>DEFENSE</b><small>ドローン迎撃作戦</small></span>
       </a>
       <div class="actions">
-        <button id="sound" class="icon-button" type="button" aria-label="効果音" aria-pressed="false" title="効果音">
+        <button id="sound" class="icon-button" type="button" aria-label="BGM・効果音" aria-pressed="true" title="BGM・効果音をオフにする">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="sound-waves" d="M15 9a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"/><path class="sound-off" d="m16 10 5 5m0-5-5 5"/></svg>
+          <span id="sound-label" aria-hidden="true">音声 ON</span>
         </button>
         <button id="pause" class="icon-button" type="button" aria-label="一時停止" title="一時停止 (Esc)" disabled>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path class="pause-icon" d="M9 5v14m6-14v14"/><path class="resume-icon" d="m9 5 10 7-10 7z"/></svg>
@@ -47,6 +48,7 @@
               <h1 id="panel-title">突破口をひらけ</h1>
               <p class="panel-copy" id="panel-copy">左右のゲートで部隊を育て、監視機を倒そう。<br>4秒以内に次の敵を倒すと連続ボーナス！</p>
               <p class="panel-control" id="panel-control">左右にドラッグ・矢印キーで移動 <span>／</span> 自動射撃</p>
+              <p class="panel-control" id="sound-hint">出撃すると音が鳴ります（上部のボタンで切替）。</p>
               <button id="primary" class="primary" type="button"><span id="primary-label">出撃する</span><span aria-hidden="true">→</span></button>
               <div id="rewards" class="rewards" hidden></div>
             </div>
@@ -57,6 +59,10 @@
           <span><i></i> <span class="score-label">TIME</span> <strong id="elapsed">00:00</strong></span>
           <span><span class="score-label">BEST WAVE</span> <strong id="best-wave">–</strong></span>
           <span><span class="score-label">SCORE</span> <strong id="score">00000</strong></span>
+        </div>
+        <div class="chain-status">
+          <strong id="chain-goal" role="status">目標：6 CHAIN</strong>
+          <span>連続撃破ベスト <strong id="best-chain">–</strong></span>
         </div>
       </section>
 
@@ -73,7 +79,7 @@
         <dl class="guide-controls">
           <div><dt>移動</dt><dd>触れた位置の真上へ移動／<kbd>←</kbd> <kbd>→</kbd>／<kbd>A</kbd> <kbd>D</kbd></dd></div>
           <div><dt>ゲート</dt><dd>白枠「▼ 通過」の側が、先頭が触れた瞬間に決定</dd></div>
-          <div><dt>CHAIN</dt><dd>4秒以内に次の敵を倒すと連続撃破。6連続からは1機ごとに75点加算</dd></div>
+          <div><dt>CHAIN</dt><dd>4秒以内に次の敵を倒して、まずは6連続を目指そう。6連続からは1機ごとに75点加算</dd></div>
           <div><dt>一時停止</dt><dd><kbd>Esc</kbd> または画面上部のボタン</dd></div>
         </dl>
         <p class="guide-note"><span>!</span> 6波ごとの監視機を倒すと、兵装を選んで先へ進める。金色の補給箱は撃ち壊すと拡散砲になる。</p>
