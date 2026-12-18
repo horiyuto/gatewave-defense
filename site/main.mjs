@@ -1,5 +1,6 @@
+import { createAudio } from "./audio.mjs";
 import { SECTOR_WAVES, WAVE_TIME } from "./course.mjs";
-import { advance, createPreview, createRun, MODULES, salvage, selectModule, setAim, STEP } from "./engine.mjs";
+import { advance, CHAIN_GOAL, createPreview, createRun, MODULES, salvage, selectModule, setAim, STEP } from "./engine.mjs";
 import { compact, createView, gateMark, num, pointerLane, statNames } from "./view.mjs";
 
 const byId = (id) => document.getElementById(id);
@@ -9,6 +10,8 @@ const overlay = byId("overlay");
 const primary = byId("primary");
 const pauseButton = byId("pause");
 const soundButton = byId("sound");
+const soundLabel = byId("sound-label");
+const soundHint = byId("sound-hint");
 const announcement = byId("announcement");
 const progress = byId("progress");
 const units = byId("units");
@@ -18,6 +21,8 @@ const range = byId("range");
 const score = byId("score");
 const elapsed = byId("elapsed");
 const bestWave = byId("best-wave");
+const bestChain = byId("best-chain");
+const chainGoal = byId("chain-goal");
 const waveLabel = byId("wave-label");
 const stageLabel = byId("stage-label");
 const panelLabel = byId("panel-label");
@@ -28,6 +33,7 @@ const primaryLabel = byId("primary-label");
 const rewards = byId("rewards");
 
 const RECORD_KEY = "gatewave-endless-record";
+const MUTE_KEY = "gatewave-muted";
 const SECTOR_TIME = SECTOR_WAVES * WAVE_TIME;
 const view = createView(canvas);
 const preview = createPreview();
@@ -39,8 +45,14 @@ let frame = 0;
 let lastTime = 0;
 let pendingTime = 0;
 let drag = null;
-let audio = null;
-let sound = false;
+let muted = loadMuted();
+let audioFailed = false;
+const audio = createAudio((error) => {
+  audioFailed = true;
+  console.warn("Could not enable game audio.", error);
+  text(announcement, "音声を再生できません。ゲームは無音で続けられます。");
+  updateSoundButton();
+});
 const held = new Set();
 const movement = new Map([
   ["ArrowLeft", -1], ["ArrowRight", 1], ["KeyA", -1], ["KeyD", 1],
@@ -49,6 +61,7 @@ const two = (value) => String(value).padStart(2, "0");
 
 progress.max = SECTOR_TIME;
 canvas.tabIndex = -1;
+updateSoundButton();
 
 function text(element, value) {
   if (element.textContent !== value) element.textContent = value;
@@ -57,22 +70,32 @@ function text(element, value) {
 function loadRecord() {
   try {
     const saved = JSON.parse(localStorage.getItem(RECORD_KEY));
-    if (Number.isSafeInteger(saved?.wave) && saved.wave > 0) return { wave: saved.wave };
+    const count = (value) => Number.isSafeInteger(value) && value > 0 ? value : 0;
+    return { wave: count(saved?.wave), chain: count(saved?.chain) };
   } catch (error) {
     console.warn("Could not read the Gatewave record.", error);
+    return { wave: 0, chain: 0 };
   }
-  return { wave: 0 };
 }
 
 function saveRecord() {
-  if (run.wave <= record.wave) return;
-  record = { wave: run.wave };
+  if (run.wave <= record.wave && run.bestChain <= record.chain) return;
+  record = { wave: Math.max(run.wave, record.wave), chain: Math.max(run.bestChain, record.chain) };
   if (storageFailed) return;
   try {
     localStorage.setItem(RECORD_KEY, JSON.stringify(record));
   } catch (error) {
     storageFailed = true;
     console.warn("Could not save the Gatewave record.", error);
+  }
+}
+
+function loadMuted() {
+  try {
+    return localStorage.getItem(MUTE_KEY) === "true";
+  } catch (error) {
+    console.warn("Could not read the Gatewave audio setting.", error);
+    return false;
   }
 }
 
@@ -96,6 +119,10 @@ function updateHud() {
   text(score, points < 100000 ? String(points).padStart(5, "0") : compact(points));
   text(elapsed, duration(run.elapsed));
   text(bestWave, record.wave ? two(record.wave) : "–");
+  text(bestChain, record.chain ? compact(record.chain) : "–");
+  const achieved = run.bestChain >= CHAIN_GOAL;
+  text(chainGoal, achieved ? `${CHAIN_GOAL} CHAIN 達成！` : `目標：${CHAIN_GOAL} CHAIN`);
+  chainGoal.toggleAttribute("data-achieved", achieved);
   text(stageLabel, run.enemies.some((enemy) => enemy.kind === "warden") ? "WARNING // WARDEN" :
     `GATEWAY // ${two(Math.ceil(run.wave / SECTOR_WAVES))}`);
 }
@@ -105,39 +132,37 @@ function render() {
   updateHud();
 }
 
-function tone(freq, end, duration, volume, type = "sine") {
-  if (!sound || audio?.state !== "running") return;
-  const oscillator = audio.createOscillator();
-  const gain = audio.createGain();
-  const now = audio.currentTime;
-  oscillator.type = type;
-  oscillator.frequency.setValueAtTime(freq, now);
-  oscillator.frequency.exponentialRampToValueAtTime(end, now + duration);
-  gain.gain.setValueAtTime(volume, now);
-  gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-  oscillator.connect(gain).connect(audio.destination);
-  oscillator.start(now);
-  oscillator.stop(now + duration);
+function updateSoundButton() {
+  soundButton.setAttribute("aria-pressed", String(!muted));
+  text(soundLabel, muted ? "音声 OFF" : audioFailed ? "音声不可" : "音声 ON");
+  soundButton.title = muted ? "BGM・効果音をオンにする" :
+    audioFailed ? "音声を再生できません。オフにしてから再試行できます。" : "BGM・効果音をオフにする";
+  text(soundHint, muted ? "音声オフで出撃します。" :
+    audioFailed ? "音声を再生できません。" : "出撃すると音が鳴ります（上部のボタンで切替）。");
 }
 
-async function toggleSound() {
-  if (sound) {
-    sound = false;
-  } else {
-    try {
-      const Audio = window.AudioContext || window.webkitAudioContext;
-      if (!Audio) throw new Error("Web Audio is not available.");
-      audio ??= new Audio();
-      await audio.resume();
-      sound = true;
-      tone(420, 680, 0.16, 0.05);
-    } catch (error) {
-      console.warn("Could not enable game audio.", error);
-      text(announcement, "このブラウザでは効果音を有効にできません。");
-      soundButton.title = "効果音を有効にできません";
-    }
+function beginAudio(deploy) {
+  if (muted || document.hidden) return;
+  audioFailed = false;
+  updateSoundButton();
+  audio.start(deploy);
+}
+
+function playCue(kind, details) {
+  if (!muted && !document.hidden) audio.cue(kind, details);
+}
+
+function toggleSound() {
+  muted = !muted;
+  try {
+    localStorage.setItem(MUTE_KEY, String(muted));
+  } catch (error) {
+    console.warn("Could not save the Gatewave audio setting.", error);
   }
-  soundButton.setAttribute("aria-pressed", String(sound));
+  audio.stop();
+  if (!muted) audioFailed = false;
+  updateSoundButton();
+  if (mode === "playing") beginAudio(false);
 }
 
 function feedback(events) {
@@ -145,35 +170,31 @@ function feedback(events) {
   for (const event of events) {
     switch (event.kind) {
       case "gate":
-        tone(event.change < 0 ? 240 : 440, event.change < 0 ? 110 : 910, 0.18, 0.065, "triangle");
+        playCue("gate", event);
         text(announcement, `${statNames[event.effect.stat]} ${gateMark(event.effect)}：${compact(run.player[event.effect.stat])}`);
         break;
-      case "damage": tone(124, 54, 0.17, 0.07, "triangle"); break;
-      case "burst":
-        tone(144, 75, 0.09, 0.04, "triangle");
-        if (event.chain >= 2) {
-          const pitch = [392, 494, 587, 784, 988][Math.min(event.chain, 6) - 2];
-          tone(pitch, pitch * 1.02, 0.16, 0.038);
-        }
-        break;
-      case "shot": tone(540, 160, 0.06, 0.024); break;
-      case "charge": tone(620, 780, 0.07, 0.025); break;
+      case "damage": playCue("damage"); break;
+      case "burst": playCue("burst", { chain: event.chain, goal: event.chain === CHAIN_GOAL }); break;
+      case "shot": playCue("shot"); break;
+      case "charge": playCue("charge"); break;
       case "weapon":
-        tone(410, 1070, 0.23, 0.07, "triangle");
+        playCue("weapon");
         text(announcement, "補給箱を回収。拡散砲を装備しました。");
         break;
       case "supply": text(announcement, "金色の補給箱を撃つと武器が強化されます。"); break;
       case "warden":
-        tone(196, 98, 0.55, 0.08, "triangle");
+        playCue("warden");
         text(announcement, "大型監視機の中心を狙え。");
         break;
-      case "warden-shift": text(announcement, "反対側に移動する監視機を追え。"); break;
+      case "warden-shift":
+        playCue("warden", { shift: true });
+        text(announcement, "反対側に移動する監視機を追え。");
+        break;
       case "warden-down":
-        tone(410, 1070, 0.26, 0.075, "triangle");
+        if (run.phase === "playing") playCue("clear");
         text(announcement, "大型監視機を撃破しました。");
         break;
       case "wave":
-        saveRecord();
         text(announcement, `第${event.wave}波`);
         break;
     }
@@ -186,7 +207,8 @@ function clearInput() {
   drag = null;
 }
 
-function switchMode(next) {
+function switchMode(next, { retry = false, deploy = false } = {}) {
+  audio.stop(retry);
   mode = next;
   arena.dataset.mode = mode;
   overlay.hidden = mode === "playing";
@@ -198,6 +220,7 @@ function switchMode(next) {
   pauseButton.title = `${pauseLabel} (Esc)`;
 
   if (mode === "playing") {
+    beginAudio(deploy);
     canvas.focus({ preventScroll: true });
     lastTime = 0;
     pendingTime = 0;
@@ -208,6 +231,7 @@ function switchMode(next) {
   clearInput();
   cancelAnimationFrame(frame);
   panelControl.hidden = true;
+  soundHint.hidden = true;
   primary.hidden = mode === "choosing";
   rewards.hidden = mode !== "choosing";
   if (mode === "paused") {
@@ -216,6 +240,7 @@ function switchMode(next) {
     text(panelCopy, "準備ができたら作戦を再開できます。");
     text(primaryLabel, "再開する");
   } else if (mode === "choosing") {
+    playCue("clear");
     text(panelLabel, `WARDEN DOWN / ${two(run.bosses)}`);
     text(panelTitle, "次の兵装を選択");
     text(panelCopy, "部隊はそのまま。ひとつ装備して作戦を続けます。");
@@ -230,7 +255,7 @@ function switchMode(next) {
       run.reason === "gate" ? "ゲートをくぐり、隊員がいなくなりました。" : "敵との接触で隊員がいなくなりました。";
     text(panelCopy, `${outcome} 第${run.wave}波・${duration(run.elapsed)} ／ スコア ${salvage(run).toLocaleString("ja-JP")} ／ 最大${run.bestChain}連続撃破`);
     text(primaryLabel, "もう一度出撃");
-    tone(220, 68, 0.38, 0.085, "triangle");
+    playCue("damage", { lost: true });
     render();
   }
   primary.focus({ preventScroll: true });
@@ -248,8 +273,7 @@ function moduleButton(id) {
   bindOverlayButton(button, () => {
     if (!selectModule(run, id)) return;
     text(announcement, `${MODULES[id].name}を装備し、作戦を再開しました。`);
-    tone(420, 810, 0.2, 0.06, "triangle");
-    switchMode("playing");
+    switchMode("playing", { deploy: true });
   });
   return button;
 }
@@ -275,9 +299,12 @@ function tick(now) {
     feedback(run.events);
     pendingTime -= STEP;
   }
+  saveRecord();
   render();
-  if (run.phase === "playing") frame = requestAnimationFrame(tick);
-  else switchMode(run.phase);
+  if (run.phase === "playing") {
+    if (!muted && !document.hidden) audio.schedule(run);
+    frame = requestAnimationFrame(tick);
+  } else switchMode(run.phase);
 }
 
 function pauseOrResume() {
@@ -286,14 +313,14 @@ function pauseOrResume() {
 }
 
 bindOverlayButton(primary, () => {
-  if (mode !== "paused") {
+  const retry = mode !== "paused";
+  if (retry) {
     run = createRun();
     saveRecord();
     view.clear();
     text(announcement, "第1波。作戦開始。");
-    tone(340, 620, 0.16, 0.055, "triangle");
   }
-  switchMode("playing");
+  switchMode("playing", { retry, deploy: retry });
   render();
 });
 pauseButton.addEventListener("click", pauseOrResume);
@@ -329,11 +356,13 @@ document.addEventListener("keydown", (event) => {
   }
 });
 document.addEventListener("keyup", (event) => held.delete(event.code));
-window.addEventListener("blur", () => {
+function idle() {
   if (mode === "playing") switchMode("paused");
-});
+  else audio.stop();
+}
+window.addEventListener("blur", idle);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden && mode === "playing") switchMode("paused");
+  if (document.hidden) idle();
 });
 
 new ResizeObserver(() => {

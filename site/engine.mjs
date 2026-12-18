@@ -4,6 +4,7 @@ export const MAX_X = 0.83;
 export const MAX_UNITS = 1_000_000_000_000;
 export const STEP = 1 / 120;
 export const CHAIN_TIME = 4;
+export const CHAIN_GOAL = 6;
 export const GATE_LANES = [-0.5, 0.5];
 const MAX_WEAPON = 6;
 const MAX_MODULE = 3;
