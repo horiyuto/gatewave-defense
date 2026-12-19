@@ -54,7 +54,10 @@ test("a stale unlock cannot replay a deployment after muting or restarting", asy
   assert.equal(sources.length, 0);
   wake();
   await new Promise(setImmediate);
-  assert.equal(sources.length, 3);
+  const single = fixture();
+  single.audio.start(true);
+  assert.ok(single.sources.length > 0);
+  assert.equal(sources.length, single.sources.length);
   audio.stop();
   assert.ok(sources.every(({ ends }) => ends <= 1.02));
 });
@@ -62,15 +65,33 @@ test("a stale unlock cannot replay a deployment after muting or restarting", asy
 test("regular effects are throttled without masking a chain milestone", () => {
   const { audio, sources } = fixture();
   audio.start();
-  for (let i = 0; i < 30; i++) {
-    audio.cue("shot");
+  const flood = () => {
+    audio.cue("shot", { burst: 8, wings: 6 });
+    audio.cue("hit");
     audio.cue("burst", { chain: 4 });
     audio.cue("charge");
-  }
-  assert.equal(sources.length, 4);
+  };
+  flood();
+  const once = sources.length;
+  assert.ok(once > 0);
+  for (let i = 0; i < 30; i++) flood();
+  assert.equal(sources.length, once);
   audio.cue("gate", { change: 5 });
+  const afterGate = sources.length;
+  assert.ok(afterGate > once);
   audio.cue("burst", { chain: 6, goal: true });
-  assert.equal(sources.length, 11);
+  assert.ok(sources.length > afterGate);
+});
+
+test("a swarm of different effects stays within the voice budget", () => {
+  const { audio, context, sources } = fixture();
+  audio.start();
+  for (let i = 0; i < 200; i++) {
+    context.currentTime += 0.002;
+    for (const kind of ["shot", "hit", "burst", "charge", "gate", "damage", "weapon"]) audio.cue(kind, { change: 3 });
+  }
+  const live = sources.filter(({ ends }) => ends > context.currentTime).length;
+  assert.ok(live <= 32, `${live} live voices`);
 });
 
 test("music changes with the scene and never fills in beats lost to a stall", () => {
@@ -85,7 +106,7 @@ test("music changes with the scene and never fills in beats lost to a stall", ()
   context.currentTime += 12;
   audio.schedule(run);
   const caughtUp = sources.slice(opening.length);
-  assert.ok(caughtUp.length > 0 && caughtUp.length < 10);
+  assert.ok(caughtUp.length > 0 && caughtUp.length < 16);
   assert.ok(caughtUp.every(({ started }) => started >= context.currentTime));
   audio.stop(true);
   assert.ok(caughtUp.every(({ ends }) => ends === context.currentTime));

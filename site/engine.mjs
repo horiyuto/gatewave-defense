@@ -6,11 +6,18 @@ export const STEP = 1 / 120;
 export const CHAIN_TIME = 4;
 export const CHAIN_GOAL = 6;
 export const GATE_LANES = [-0.5, 0.5];
+// Physical volleys per second. Faster fire rates fold extra rounds into each volley,
+// so damage keeps scaling while the number of live projectiles stays bounded.
+export const VOLLEY_LIMIT = 12;
 const MAX_WEAPON = 6;
 const MAX_MODULE = 3;
+const MAX_WINGS = 6;
 
+const ENEMY_Z = 1.18;
 const GATE_Z = 1.07;
+const CRATE_Z = 1.08;
 const GATE_SPEED = 0.185;
+const CRATE_SPEED = 0.142;
 const SHOT_SPEED = 2.45;
 
 export const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
@@ -28,10 +35,16 @@ export const gateSide = (x) => (x < 0 ? 0 : 1);
 
 const statLimits = {
   units: [0, MAX_UNITS],
-  power: [1, 12],
-  rate: [1, 8],
+  power: [1, 600],
+  rate: [1, 96],
   range: [1, 1.6],
 };
+
+// Extra firing columns a large army adds on both flanks: one pair from 100 troops,
+// then another every hundredfold, up to six pairs at one trillion.
+export function wingPairs(units) {
+  return units < 100 ? 0 : Math.min(MAX_WINGS, 1 + Math.floor((Math.log10(units) - 2) / 2 + 1e-9));
+}
 
 export const MODULES = {
   rails: { name: "双列砲", copy: "左右に追加の弾列。広い敵編成に強い。" },
@@ -50,7 +63,7 @@ function enemyFrom({ lane, kind, wave }, sequence) {
   const maxHp = Math.round(kind === "warden" && sector > 1 ? 300 * pressure(wave) :
     type.hp * (kind === "warden" ? 1 : pressure(wave)));
   return {
-    kind, lane, x: approach ? approach * 0.54 : lane, z: 1.18, age: 0, approach,
+    kind, lane, x: approach ? approach * 0.54 : lane, z: ENEMY_Z, age: 0, approach,
     speed: type.speed * (kind === "warden" ? Math.min(1.33, 1 + (sector - 1) * 0.025) :
       Math.min(1.68, 1 + (wave - 1) * 0.033)),
     radius: type.radius, drift: type.drift, impact: type.impact,
@@ -128,6 +141,8 @@ function updateShots(run, dt) {
     while (impact) {
       const { kind, target, x, z } = impact;
       const pierces = kind === "enemy" && target.kind !== "warden" && shot.pierces > 0;
+      const power = shot.damage;
+      let carries = false;
       shot.spent = !pierces;
       if (kind === "charge") {
         target.value = Math.min(target.chargeLimit, target.value + effectIncrement(target));
@@ -137,11 +152,17 @@ function updateShots(run, dt) {
       } else {
         const half = Math.ceil(target.maxHp / 2);
         const shifts = target.kind === "warden" && target.hp > half && target.hp - shot.damage <= half;
+        const before = target.hp;
         target.hp = shifts ? half : target.hp - shot.damage;
         target.hit = 0.12;
         if (shifts) {
           target.shield = 0.95;
           run.events.push({ kind: "warden-shift" });
+        }
+        // A folded volley holds several rounds: whatever the first kill did not need flies on.
+        if (target.hp <= 0 && shot.burst > 1 && shot.damage - before >= shot.round) {
+          carries = true;
+          shot.damage -= before;
         }
         if (target.hp <= 0) {
           if (kind === "crate") player.weapon = Math.min(MAX_WEAPON, player.weapon + 1);
@@ -159,8 +180,13 @@ function updateShots(run, dt) {
         }
         run.events.push({
           kind: target.hp > 0 ? "hit" : kind === "crate" ? "weapon" : "burst",
-          x, z, enemy: target.kind, chain: run.chain,
+          x, z, enemy: target.kind, chain: run.chain, damage: power, wing: shot.wing,
         });
+      }
+      if (carries) {
+        shot.spent = false;
+        impact = findImpact();
+        continue;
       }
       if (!pierces) break;
       shot.pierces--;
@@ -184,13 +210,15 @@ function shoot(run, dt) {
   const spread = Math.min(0.284, 0.065 + Math.floor((units - 1) / 5) * 0.025 + player.weapon * 0.048);
   const beams = Math.min(9, Math.ceil(units / 4) + player.weapon);
   const damage = (2.8 + force * 0.63) * player.power * (1 + 0.22 * player.weapon);
-  const fire = (x, width, power, trails, enhanced) => run.shots.push({
-    x, z: 0.055, spread: width, beams: trails, damage: power, range: 0.76 * player.range,
-    enhanced, pierces: modules.pierce, seen: modules.pierce ? new Set() : null,
+  const volleys = Math.min(player.rate, VOLLEY_LIMIT);
+  const burst = player.rate / volleys;
+  const fire = (x, width, power, trails, enhanced, { wing = false, rounds = burst } = {}) => run.shots.push({
+    x, z: 0.055, spread: width, beams: trails, damage: power * rounds, round: power, burst: rounds,
+    range: 0.76 * player.range, enhanced, wing, pierces: modules.pierce, seen: modules.pierce ? new Set() : null,
   });
   player.cooldown -= dt;
   if (player.cooldown <= 0) {
-    player.cooldown += 1 / player.rate;
+    player.cooldown += 1 / volleys;
     fire(player.x, spread, damage, beams, player.weapon > 0);
     if (modules.rails) {
       const offset = Math.min(0.45, 0.18 + 0.055 * modules.rails + spread * 0.45);
@@ -198,7 +226,14 @@ function shoot(run, dt) {
         fire(clamp(player.x + side * offset, -0.92, 0.92), 0.07, damage * (0.24 + 0.12 * modules.rails), 1, true);
       }
     }
-    run.events.push({ kind: "shot" });
+    for (let pair = 1; pair <= wingPairs(units); pair++) {
+      const offset = spread * 0.55 + 0.085 * pair;
+      for (const side of [-1, 1]) {
+        const x = player.x + side * offset;
+        if (Math.abs(x) <= 0.95) fire(x, 0.05, damage * 0.3, 1, player.weapon > 0, { wing: true });
+      }
+    }
+    run.events.push({ kind: "shot", burst, wings: wingPairs(units) });
   }
   if (!modules.escort) return;
   player.supportCooldown -= dt;
@@ -210,7 +245,7 @@ function shoot(run, dt) {
   }
   if (foe) {
     player.supportCooldown = 1.9 - 0.24 * modules.escort;
-    fire(foe.x, 0.084, damage * (0.5 + 0.2 * modules.escort), 2, true);
+    fire(foe.x, 0.084, damage * (0.5 + 0.2 * modules.escort), 2, true, { rounds: 1 });
   }
 }
 
@@ -247,7 +282,7 @@ export function advance(run, dt, axis = 0) {
   if (crateTime <= run.elapsed) {
     run.nextCrate++;
     if (player.weapon + run.crates.length < MAX_WEAPON) {
-      run.crates.push({ x: crateX, z: 1.08, hp: crateHp, maxHp: crateHp, hit: 0 });
+      run.crates.push({ x: crateX, z: CRATE_Z, hp: crateHp, maxHp: crateHp, hit: 0 });
       if (run.nextCrate === 1) run.events.push({ kind: "supply" });
     }
   }
@@ -289,7 +324,7 @@ export function advance(run, dt, axis = 0) {
   }
   for (const crate of run.crates) {
     crate.previousZ = crate.z;
-    crate.z -= 0.142 * dt;
+    crate.z -= CRATE_SPEED * dt;
     crate.hit = Math.max(0, crate.hit - dt);
   }
 
@@ -327,4 +362,48 @@ export function createPreview() {
     run.enemies.push({ ...enemyFrom({ lane, kind, wave: 1 }, 0), z });
   }
   return run;
+}
+
+const waveCache = new Map();
+function scheduledWave(wave) {
+  if (!waveCache.has(wave)) {
+    if (waveCache.size > 3) waveCache.delete(waveCache.keys().next().value);
+    waveCache.set(wave, waveEnemies(wave));
+  }
+  return waveCache.get(wave);
+}
+
+// What is already on its way beyond the engagement line during the next `lead` seconds.
+// Positions are extrapolated backwards from the exact spawn schedule, so the far field
+// shows the formations that will arrive without changing when or where they do.
+export function upcoming(run, lead) {
+  const horizon = run.elapsed + lead;
+  const enemies = [];
+  const inbound = (list, from) => {
+    for (let i = from; i < list.length && list[i].time < horizon; i++) {
+      const enemy = enemyFrom(list[i], i);
+      const wait = Math.max(0, list[i].time - run.elapsed);
+      enemy.z += enemy.speed * wait;
+      enemy.age = -wait;
+      if (!enemy.approach) {
+        const frequency = enemy.kind === "weaver" ? 2.85 : 2.1;
+        enemy.x = clamp(enemy.lane + Math.sin(enemy.age * frequency + enemy.seed) * enemy.drift, -0.87, 0.87);
+      }
+      enemies.push(enemy);
+    }
+  };
+  if (run.phase !== "lost") {
+    inbound(run.pendingEnemies, run.nextEnemy);
+    if (run.enemyWave * WAVE_TIME < horizon) inbound(scheduledWave(run.enemyWave + 1), 0);
+  }
+  const gates = [];
+  for (let index = run.nextGate; gateTime(index) < horizon; index++) {
+    gates.push({ z: GATE_Z + GATE_SPEED * (gateTime(index) - run.elapsed), options: gateOptions(index), chosen: null });
+  }
+  const crates = [];
+  const [crateTime, crateX, crateHp] = supplyCrate(run.nextCrate);
+  if (crateTime < horizon && run.player.weapon + run.crates.length < MAX_WEAPON) {
+    crates.push({ x: crateX, z: CRATE_Z + CRATE_SPEED * (crateTime - run.elapsed), hp: crateHp, maxHp: crateHp, hit: 0 });
+  }
+  return { enemies, gates, crates };
 }

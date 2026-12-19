@@ -104,6 +104,10 @@ function duration(time) {
   return `${two(Math.floor(seconds / 60))}:${two(seconds % 60)}`;
 }
 
+function short(value) {
+  return value >= 100 ? String(Math.round(value)) : value >= 10 ? String(Math.round(value * 10) / 10) : num(value);
+}
+
 function updateHud() {
   text(waveLabel, two(run.wave));
   progress.value = run.elapsed % SECTOR_TIME;
@@ -112,8 +116,8 @@ function updateHud() {
     units.dataset.value = String(run.player.units);
     units.title = run.player.units.toLocaleString("ja-JP");
   }
-  text(power, `×${num(run.player.power)}`);
-  text(rate, `${num(run.player.rate)}/秒`);
+  text(power, `×${short(run.player.power)}`);
+  text(rate, `${short(run.player.rate)}/秒`);
   text(range, `×${num(run.player.range)}`);
   const points = salvage(run);
   text(score, points < 100000 ? String(points).padStart(5, "0") : compact(points));
@@ -174,8 +178,11 @@ function feedback(events) {
         text(announcement, `${statNames[event.effect.stat]} ${gateMark(event.effect)}：${compact(run.player[event.effect.stat])}`);
         break;
       case "damage": playCue("damage"); break;
-      case "burst": playCue("burst", { chain: event.chain, goal: event.chain === CHAIN_GOAL }); break;
-      case "shot": playCue("shot"); break;
+      case "burst":
+        playCue("burst", { chain: event.chain, goal: event.chain === CHAIN_GOAL, big: event.enemy === "warden" });
+        break;
+      case "hit": playCue("hit"); break;
+      case "shot": playCue("shot", event); break;
       case "charge": playCue("charge"); break;
       case "weapon":
         playCue("weapon");

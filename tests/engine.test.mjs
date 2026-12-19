@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { advance, createRun, gateAtCap, gateSide, MAX_UNITS, MAX_X, salvage, selectModule, setAim, STEP } from "../site/engine.mjs";
-import { horde, pressure, waveEnemies } from "../site/course.mjs";
-import { compact, frontRowX, pointerLane } from "../site/view.mjs";
+import { advance, createRun, gateAtCap, gateSide, MAX_UNITS, MAX_X, salvage, selectModule, setAim, STEP, upcoming, VOLLEY_LIMIT, wingPairs } from "../site/engine.mjs";
+import { gateTime, horde, pressure, waveEnemies } from "../site/course.mjs";
+import { compact, formation, frontRowX, gateCaption, pointerLane } from "../site/view.mjs";
 
 function step(run, seconds, steer) {
   for (let i = 0; i < Math.ceil(seconds / STEP) && run.phase === "playing"; i++) {
@@ -224,11 +224,104 @@ test("1,000 and 10,000 recruits deal progressively more real damage without spaw
     const target = enemyAt(0, 0.2, { hp: 1e15, maxHp: 1e15 });
     run.enemies.push(target);
     step(run, 0.25);
-    assert.ok(run.shots.length <= 1);
+    assert.ok(run.shots.length <= 1 + 2 * wingPairs(units));
     assert.equal(run.player.units, units);
     return target.hp;
   });
   assert.ok(results.every((hp, i) => i === 0 || hp < results[i - 1]));
+});
+
+test("fire rate keeps adding real damage far past the old 8/s ceiling while volleys stay bounded", () => {
+  const damageAt = (rate) => {
+    const run = isolatedRun();
+    run.player.rate = rate;
+    const target = enemyAt(0, 0.3, { hp: 1e9, maxHp: 1e9 });
+    run.enemies.push(target);
+    let volleys = 0;
+    for (let i = 0; i < 3 / STEP; i++) {
+      advance(run, STEP);
+      volleys += run.events.filter(({ kind }) => kind === "shot").length;
+    }
+    assert.ok(volleys <= 3 * VOLLEY_LIMIT + 1, `${rate}/s fired ${volleys} volleys`);
+    return 1e9 - target.hp;
+  };
+  const dealt = [8, 24, 96].map(damageAt);
+  assert.ok(dealt[1] > dealt[0] * 2.5 && dealt[2] > dealt[1] * 3.5, dealt.join(" < "));
+  const run = isolatedRun();
+  run.player.rate = 60;
+  assert.equal(gateAtCap(run.player, effect("rate", "multiply", 1.3)), false);
+  run.player.rate = 96;
+  assert.equal(gateAtCap(run.player, effect("rate", "multiply", 1.3)), true);
+});
+
+test("a folded volley spends only what each kill needs and carries the rest down the lane", () => {
+  for (const [rate, survivors] of [[12, 1], [48, 0]]) {
+    const run = isolatedRun();
+    run.player.rate = rate;
+    run.player.cooldown = 0;
+    run.enemies.push(enemyAt(0, 0.3, { hp: 5 }), enemyAt(0, 0.4, { hp: 5 }));
+    advance(run, STEP);
+    step(run, 0.2);
+    assert.equal(run.enemies.length, survivors, `${rate}/s`);
+  }
+});
+
+test("a growing army adds firing columns that reach targets off its own lane", () => {
+  assert.deepEqual([99, 100, 1e4, 1e6, 1e8, 1e10, MAX_UNITS].map(wingPairs), [0, 1, 2, 3, 4, 5, 6]);
+  for (const [units, reached] of [[40, false], [1e6, true]]) {
+    const run = isolatedRun();
+    run.player.units = units;
+    const flank = enemyAt(0.45, 0.3, { radius: 0.05 });
+    run.enemies.push(flank);
+    step(run, 0.4);
+    assert.equal(flank.hp < 100, reached, String(units));
+  }
+});
+
+test("the far field previews exactly the enemies and gates that will arrive", () => {
+  const run = createRun();
+  step(run, 4.5);
+  const ahead = upcoming(run, 2.6);
+  const gate = ahead.gates[0];
+  assert.ok(ahead.enemies.length > 0 && ahead.enemies.every(({ z }) => z >= 1.18));
+  assert.ok(gate.z > 1.07);
+  step(run, gateTime(run.nextGate) - run.elapsed + STEP);
+  const real = run.gates.at(-1);
+  assert.deepEqual(real.options.map(({ stat, op, value }) => [stat, op, value]),
+    gate.options.map(({ stat, op, value }) => [stat, op, value]));
+
+  const later = createRun();
+  step(later, 4.5);
+  const first = upcoming(later, 2.6).enemies[0];
+  step(later, (first.z - 1.18) / first.speed - 0.03);
+  const ghost = upcoming(later, 2.6).enemies.find(({ kind, lane }) => kind === first.kind && lane === first.lane);
+  step(later, 0.06);
+  const spawned = later.enemies.find(({ kind, lane }) => kind === ghost.kind && lane === ghost.lane);
+  assert.ok(spawned, "the previewed enemy spawned");
+  assert.ok(Math.abs(spawned.z - ghost.z) < 0.03 && Math.abs(spawned.x - ghost.x) < 0.03);
+});
+
+test("gates show the formula and stat but never the outcome before they are chosen", () => {
+  const player = createRun().player;
+  player.units = 7;
+  const caption = gateCaption(player, effect("units", "multiply", 2));
+  assert.deepEqual(caption, { formula: "×2", stat: "隊員", charge: null });
+  assert.ok(!JSON.stringify(caption).includes("14"));
+  assert.equal(gateCaption(player, effect("units", "add", -4, { chargeLimit: 8 })).charge, "撃つと +2");
+  player.units = MAX_UNITS;
+  assert.equal(gateCaption(player, effect("units", "add", 4)).formula, "上限");
+});
+
+test("the drawn army keeps changing with every tenfold up to one trillion within a fixed budget", () => {
+  let previous = formation(1);
+  for (let power = 1; power <= 12; power++) {
+    const next = formation(10 ** power);
+    assert.ok(next.drones > previous.drones || next.rank > previous.rank, `10^${power}`);
+    assert.ok(next.drones <= 96);
+    previous = next;
+  }
+  assert.equal(formation(35).drones, 35);
+  assert.equal(formation(MAX_UNITS).tier, 3);
 });
 
 test("the abbreviated army count does not round up to the cap prematurely", () => {

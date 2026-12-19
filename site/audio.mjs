@@ -1,9 +1,20 @@
-const SIXTEENTH = 60 / 144 / 4;
+const SIXTEENTH = 60 / 150 / 4;
 const LOOKAHEAD = 0.12;
 const ROOTS = [42, 38, 45, 40];
-const CHORDS = [[66, 69, 73, 76], [66, 69, 73, 74], [64, 69, 71, 73], [64, 68, 71, 76]];
+const CHORDS = [[66, 69, 73, 78], [66, 69, 74, 78], [64, 69, 73, 76], [64, 68, 71, 76]];
 const ARP = [0, 2, 1, 3, 2, 0, 3, 1];
-const CHAIN_PITCHES = [66, 69, 71, 73, 76];
+const CHAIN_PITCHES = [66, 69, 71, 73, 76, 78, 81];
+// Original eight-bar hook over F#m / D / A / E: [step in bar, pitch, length in sixteenths].
+const HOOK = [
+  [[0, 73, 2], [2, 76, 2], [4, 78, 3], [8, 76, 2], [10, 73, 2], [12, 71, 2], [14, 73, 2]],
+  [[0, 74, 3], [4, 73, 2], [6, 71, 2], [8, 69, 4], [12, 66, 2], [14, 69, 2]],
+  [[0, 73, 2], [2, 76, 2], [4, 81, 3], [8, 80, 2], [10, 78, 2], [12, 76, 2], [14, 73, 2]],
+  [[0, 76, 4], [4, 71, 2], [6, 73, 2], [8, 68, 6], [14, 71, 2]],
+  [[0, 78, 2], [2, 76, 2], [4, 73, 2], [6, 76, 2], [8, 78, 4], [12, 81, 4]],
+  [[0, 78, 2], [2, 74, 2], [4, 69, 4], [8, 71, 2], [10, 74, 2], [12, 76, 4]],
+  [[0, 73, 2], [2, 76, 2], [4, 73, 2], [6, 69, 2], [8, 76, 4], [12, 73, 4]],
+  [[0, 71, 3], [4, 68, 3], [8, 71, 2], [10, 73, 2], [12, 76, 2], [14, 80, 2]],
+].map((bar) => new Map(bar.map(([at, pitch, length]) => [at, [pitch, length]])));
 const hz = (note) => 440 * 2 ** ((note - 69) / 12);
 
 function openContext() {
@@ -13,35 +24,57 @@ function openContext() {
 }
 
 export function createAudio(onError, open = openContext) {
-  let context, music, effects, noise, hats, waking;
+  let context, music, effects, noise, hats, snare, bass, lead, crisp, boom, air, waking;
   let generation = 0;
   let step = 0;
   let nextBeat = 0;
   const cooldowns = new Map();
   const voices = new Set();
 
+  function filter(ctx, type, frequency, to, q = 0.7) {
+    const node = ctx.createBiquadFilter();
+    node.type = type;
+    node.frequency.value = frequency;
+    if (node.Q) node.Q.value = q;
+    node.connect(to);
+    return node;
+  }
+
   function connect(ctx) {
     const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -18;
-    limiter.knee.value = 12;
-    limiter.ratio.value = 10;
-    limiter.attack.value = 0.003;
-    limiter.release.value = 0.17;
+    limiter.threshold.value = -16;
+    limiter.knee.value = 10;
+    limiter.ratio.value = 12;
+    limiter.attack.value = 0.002;
+    limiter.release.value = 0.16;
     const master = ctx.createGain();
-    master.gain.value = 0.6;
+    master.gain.value = 0.62;
     limiter.connect(master).connect(ctx.destination);
 
     music = ctx.createGain();
-    music.gain.value = 0.57;
+    music.gain.value = 0.56;
     music.connect(limiter);
     effects = ctx.createGain();
-    effects.gain.value = 0.78;
+    effects.gain.value = 0.8;
     effects.connect(limiter);
-    hats = ctx.createBiquadFilter();
-    hats.type = "highpass";
-    hats.frequency.value = 6200;
-    hats.connect(music);
-    noise = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.09), ctx.sampleRate);
+    hats = filter(ctx, "highpass", 6800, music);
+    snare = filter(ctx, "bandpass", 1900, music, 0.8);
+    bass = filter(ctx, "lowpass", 760, music, 5);
+    lead = filter(ctx, "lowpass", 3200, music, 1.2);
+    if (ctx.createDelay) {
+      const echo = ctx.createDelay(1);
+      echo.delayTime.value = SIXTEENTH * 3;
+      const feedback = ctx.createGain();
+      feedback.gain.value = 0.27;
+      const send = ctx.createGain();
+      send.gain.value = 0.32;
+      lead.connect(send).connect(echo).connect(feedback).connect(echo);
+      echo.connect(music);
+    }
+    crisp = filter(ctx, "highpass", 2600, effects);
+    boom = filter(ctx, "lowpass", 1500, effects, 1.4);
+    air = filter(ctx, "bandpass", 2300, effects, 0.9);
+    noise = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * 0.6), ctx.sampleRate);
     const samples = noise.getChannelData(0);
     for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
     context = ctx;
@@ -51,7 +84,7 @@ export function createAudio(onError, open = openContext) {
     const gain = context.createGain();
     const end = start + duration;
     gain.gain.setValueAtTime(0, start);
-    gain.gain.linearRampToValueAtTime(volume, start + 0.006);
+    gain.gain.linearRampToValueAtTime(volume, start + 0.004);
     gain.gain.exponentialRampToValueAtTime(0.0001, end);
     let node;
     if (type === "noise") {
@@ -116,44 +149,80 @@ export function createAudio(onError, open = openContext) {
     }
   }
 
-  function cue(kind, { change = 0, chain = 0, goal = false, shift = false, lost = false } = {}) {
+  const effectBuses = () => [effects, crisp, boom, air];
+  const pause = { shot: 0.085, hit: 0.05, burst: 0.06, charge: 0.1 };
+
+  function cue(kind, { change = 0, chain = 0, goal = false, shift = false, lost = false, big = false, burst = 1, wings = 0 } = {}) {
     if (context?.state !== "running") return;
     const now = context.currentTime;
-    const key = goal ? "chain-goal" : kind;
+    const key = goal ? "chain-goal" : big ? "big" : kind;
     if (now < (cooldowns.get(key) ?? 0)) return;
-    const busy = [...voices].filter(({ bus, end }) => bus === effects && end > now).length;
-    const accent = ["gate", "weapon", "warden"].includes(kind);
-    // Keep room for gate and milestone accents when a volley hits several targets.
-    if (busy >= (goal || kind === "clear" || lost ? 16 : accent ? 11 : 7)) return;
-    cooldowns.set(key, now + (kind === "shot" ? 0.1 : kind === "burst" ? 0.075 : 0.13));
-    const tone = (from, to, duration, volume, type = "triangle", delay = 0) =>
-      voice(effects, now + delay, duration, volume, type, from, to);
-    const notes = (pitches, spacing, volume) => pitches.forEach((note, i) =>
-      tone(hz(note), hz(note + 0.15), 0.19, volume, i === 0 ? "triangle" : "sine", i * spacing));
+    const buses = effectBuses();
+    let busy = 0;
+    for (const { bus, end } of voices) if (end > now && buses.includes(bus)) busy++;
+    const accent = ["gate", "weapon", "warden", "damage"].includes(kind);
+    // Rapid fire and swarms share a small voice budget so gates and milestones stay audible.
+    if (busy >= (goal || big || kind === "clear" || lost ? 26 : accent ? 18 : 12)) return;
+    cooldowns.set(key, now + (pause[kind] ?? 0.13));
+    const tone = (from, to, duration, volume, type = "triangle", delay = 0, bus = effects) =>
+      voice(bus, now + delay, duration, volume, type, from, to);
+    const hiss = (bus, duration, volume, delay = 0) => voice(bus, now + delay, duration, volume, "noise");
+    const notes = (pitches, spacing, volume, type = "triangle") => pitches.forEach((note, i) =>
+      tone(hz(note), hz(note + 0.15), 0.2, volume, i === 0 ? type : "sine", i * spacing));
     switch (kind) {
-      case "deploy": notes([54, 61, 66], 0.055, 0.081); break;
-      case "shot": tone(520, 200, 0.062, 0.041, "sine"); break;
-      case "gate":
-        if (change > 0) notes([61, 66, 69], 0.052, 0.093);
-        else if (change < 0) notes([57, 49], 0.07, 0.082);
-        else tone(370, 310, 0.1, 0.045);
+      case "deploy":
+        notes([54, 61, 66, 73], 0.05, 0.085, "square");
+        hiss(air, 0.35, 0.07);
         break;
-      case "charge": tone(740, 990, 0.095, 0.041, "sine"); break;
+      case "shot":
+        tone(1250, 330, 0.05, 0.02 + Math.min(0.012, burst * 0.002), "square");
+        tone(640, 150, 0.07, 0.03);
+        if (wings >= 2 || burst > 2) hiss(crisp, 0.03, 0.022);
+        break;
+      case "hit":
+        tone(2100, 1250, 0.035, 0.026);
+        hiss(crisp, 0.025, 0.03);
+        break;
+      case "gate":
+        hiss(air, 0.34, 0.085);
+        if (change > 0) notes([61, 66, 69, 73], 0.045, 0.085, "square");
+        else if (change < 0) {
+          notes([57, 52, 49], 0.07, 0.08);
+          tone(140, 50, 0.25, 0.12, "sine");
+        } else tone(370, 310, 0.1, 0.05);
+        break;
+      case "charge":
+        tone(740, 1180, 0.09, 0.04, "sine");
+        tone(1480, 2360, 0.06, 0.018, "sine", 0.03);
+        break;
       case "burst":
-        if (goal) notes([69, 73, 76, 78], 0.056, 0.095);
-        else {
-          tone(170, 68, 0.095, 0.071);
-          if (chain >= 2) notes([CHAIN_PITCHES[Math.min(chain - 2, CHAIN_PITCHES.length - 1)]], 0, 0.065);
+        if (goal) {
+          notes([69, 73, 76, 81], 0.05, 0.095, "square");
+          hiss(air, 0.3, 0.07);
+          break;
         }
+        tone(big ? 120 : 190, big ? 30 : 42, big ? 0.9 : 0.22, big ? 0.2 : 0.13, "sine");
+        hiss(boom, big ? 0.6 : 0.24, big ? 0.17 : 0.1);
+        tone(880, 110, big ? 0.3 : 0.12, 0.03, "square");
+        if (big) notes([54, 61, 66, 73, 78], 0.07, 0.09, "square");
+        else if (chain >= 2) notes([CHAIN_PITCHES[Math.min(chain - 2, CHAIN_PITCHES.length - 1)] + 12], 0, 0.05, "sine");
         break;
       case "damage":
-        tone(lost ? 219 : 132, lost ? 43 : 56, lost ? 0.43 : 0.18, 0.10);
+        hiss(boom, lost ? 0.6 : 0.2, 0.13);
+        tone(lost ? 219 : 132, lost ? 43 : 56, lost ? 0.45 : 0.2, 0.11);
         break;
-      case "weapon": notes([57, 64, 69, 73], 0.043, 0.080); break;
+      case "weapon":
+        notes([57, 64, 69, 73, 76], 0.042, 0.085, "square");
+        hiss(air, 0.4, 0.07);
+        break;
       case "warden":
-        tone(shift ? 288 : 182, shift ? 132 : 72, shift ? 0.22 : 0.48, 0.092, "sawtooth");
+        tone(shift ? 288 : 182, shift ? 132 : 72, shift ? 0.22 : 0.5, 0.095, "sawtooth");
+        hiss(boom, shift ? 0.2 : 0.45, 0.07);
         break;
-      case "clear": notes([54, 61, 66, 73, 78], 0.067, 0.092); break;
+      case "clear":
+        notes([54, 61, 66, 73, 78], 0.067, 0.095, "square");
+        hiss(air, 0.5, 0.06);
+        break;
     }
   }
 
@@ -165,32 +234,38 @@ export function createAudio(onError, open = openContext) {
     if (nextBeat > now + LOOKAHEAD) return;
     const warden = enemies.some(({ kind }) => kind === "warden");
     const danger = player.units <= 3;
-    const pattern = warden ? [0, 2, 5, 6, 8, 10, 13, 14] : wave === 1 ? [0, 3, 6, 8, 11, 14] :
-      wave % 2 === 0 ? [0, 2, 3, 6, 8, 10, 11, 14, 15] : [0, 3, 5, 7, 8, 11, 12, 14];
     while (nextBeat <= now + LOOKAHEAD) {
       const bar = Math.floor(step / 16) % ROOTS.length;
+      const phrase = Math.floor(step / 16) % HOOK.length;
+      const section = Math.floor(step / 128) % 4;
       const beat = step % 16;
       const root = warden ? ROOTS[bar < 2 ? 0 : bar] : ROOTS[bar];
-      const note = (pitch, duration, volume, type = "triangle", delay = 0) =>
-        voice(music, nextBeat + delay, duration, volume, type, hz(pitch));
-      if (beat % (warden ? 4 : 8) === 0 || !warden && beat === 12) {
-        voice(music, nextBeat, 0.2, warden ? 0.19 : 0.16, "sine", 132, 47);
+      const at = nextBeat;
+      const note = (bus, pitch, duration, volume, type = "triangle", delay = 0) =>
+        voice(bus, at + delay, duration, volume, type, hz(pitch));
+      if (beat % 4 === 0 || warden && beat === 14) {
+        voice(music, at, 0.17, warden ? 0.24 : 0.22, "sine", 150, 44);
       }
-      if (beat % 2 === 0) {
-        voice(hats, nextBeat, 0.052, beat % 4 === 2 ? 0.056 : 0.029, "noise");
-      }
-      if (beat % 4 !== 0 || warden) {
-        const bassPitch = root + (beat === 7 || beat === 15 ? (warden ? 6 : 12) : 0);
-        note(bassPitch, beat % 4 === 1 ? 0.16 : 0.082, 0.12);
-      }
-      const pulse = pattern.indexOf(beat);
-      if (pulse !== -1) {
-        const pitch = warden ? root + [24, 30, 27, 31][pulse % 4] : CHORDS[bar][ARP[pulse % ARP.length]];
-        note(pitch, 0.22, warden ? 0.075 : 0.1, warden ? "triangle" : "sine");
-        if (wave > 1 && (beat === 6 || beat === 14)) note(pitch + 12, 0.17, 0.038, "sine", 0.057);
+      if (beat === 4 || beat === 12) voice(snare, at, 0.14, warden ? 0.12 : 0.1, "noise");
+      if (beat % 4 === 2) voice(hats, at, 0.09, 0.07, "noise");
+      else if (beat % 2 === 1 && (wave > 2 || warden || section === 3)) voice(hats, at, 0.03, 0.022, "noise");
+      if (warden) {
+        if (beat % 2 === 1 || beat % 4 === 2) note(bass, root + (beat === 7 || beat === 15 ? 6 : 12), 0.09, 0.13, "sawtooth");
+      } else if (beat % 4 === 2) note(bass, root + 12, 0.12, 0.14, "sawtooth");
+      else if (beat % 4 === 3) note(bass, root + 24, 0.07, 0.07, "sawtooth");
+      if (warden) {
+        if ([0, 3, 6, 8, 11, 14].includes(beat)) note(lead, root + [24, 30, 27, 31][beat % 4], 0.2, 0.06, "square");
+      } else if (section === 0) {
+        if (beat % 2 === 0) note(lead, CHORDS[bar][ARP[(beat / 2) % ARP.length]], 0.16, 0.05, "square");
+      } else {
+        const melody = HOOK[section === 2 ? 4 + bar : phrase % 4].get(beat);
+        if (melody) {
+          note(lead, melody[0], melody[1] * SIXTEENTH * 0.92, 0.075, "sawtooth");
+          if (section === 3) note(lead, melody[0] - 12, melody[1] * SIXTEENTH * 0.92, 0.04, "square");
+        } else if (beat === 6 || beat === 14) note(lead, CHORDS[bar][3] + 12, 0.08, 0.025, "sine");
       }
       if (danger && (beat === 0 || beat === 2)) {
-        voice(music, nextBeat, 0.185, 0.087, "triangle", beat === 0 ? 310 : 255, 83);
+        voice(music, at, 0.185, 0.087, "triangle", beat === 0 ? 310 : 255, 83);
       }
       nextBeat += SIXTEENTH;
       step++;
