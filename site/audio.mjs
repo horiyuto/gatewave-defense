@@ -17,19 +17,37 @@ const HOOK = [
 ].map((bar) => new Map(bar.map(([at, pitch, length]) => [at, [pitch, length]])));
 const hz = (note) => 440 * 2 ** ((note - 69) / 12);
 
+// Recorded soundtrack, looped sample-accurately between loopStart and loopEnd (seconds into the
+// file). Without a file the built-in synthesized music plays, exactly as when loading fails.
+// "Sunline" (128 BPM, 32 bars) with 0.5 s of its own tail/head padded around the loop.
+export const TRACK = { url: "./sunline.m4a", start: 0.5, loopStart: 0.5, loopEnd: 60.5, level: 0.22 };
+const FADE = 0.03;
+// Key moments dip the soundtrack briefly so their cues cut through a full mix.
+const DUCKED = new Set(["gate", "weapon", "evolve", "clear", "warden", "chain-goal", "big"]);
+const DUCK = 0.6;
+
 function openContext() {
   const Audio = globalThis.AudioContext || globalThis.webkitAudioContext;
   if (!Audio) throw new Error("Web Audio is not available.");
   return new Audio();
 }
 
-export function createAudio(onError, open = openContext) {
-  let context, music, effects, noise, hats, snare, bass, lead, crisp, boom, air, waking;
+async function fetchTrack(url) {
+  const response = await fetch(new URL(url, import.meta.url));
+  if (!response.ok) throw new Error(`Soundtrack request failed with ${response.status}.`);
+  return response.arrayBuffer();
+}
+
+export function createAudio(onError, { open = openContext, load = fetchTrack, track = TRACK } = {}) {
+  let context, music, effects, noise, hats, snare, bass, lead, crisp, boom, air, duck, waking;
   let generation = 0;
   let step = 0;
   let nextBeat = 0;
   const cooldowns = new Map();
   const voices = new Set();
+  // "idle" until fetched, "ready" once decoded, "failed" means the synthesized music takes over.
+  let trackState = track.url && load ? "idle" : "failed";
+  let bytes, decoding, recording, song, resumeAt = null;
 
   function filter(ctx, type, frequency, to, q = 0.7) {
     const node = ctx.createBiquadFilter();
@@ -71,6 +89,9 @@ export function createAudio(onError, open = openContext) {
       lead.connect(send).connect(echo).connect(feedback).connect(echo);
       echo.connect(music);
     }
+    duck = ctx.createGain();
+    duck.gain.value = 1;
+    duck.connect(music);
     crisp = filter(ctx, "highpass", 2600, effects);
     boom = filter(ctx, "lowpass", 1500, effects, 1.4);
     air = filter(ctx, "bandpass", 2300, effects, 0.9);
@@ -108,13 +129,83 @@ export function createAudio(onError, open = openContext) {
     node.stop(end);
   }
 
+  function preload() {
+    if (bytes || trackState === "failed") return;
+    trackState = "loading";
+    bytes = Promise.resolve().then(() => load(track.url));
+    bytes.catch(() => {});
+  }
+
+  function decode() {
+    if (decoding || trackState === "failed" || trackState === "ready") return;
+    preload();
+    decoding = bytes.then((data) => new Promise((resolve, reject) => {
+      const pending = context.decodeAudioData(data, resolve, reject);
+      pending?.then?.(resolve, reject);
+    })).then((buffer) => {
+      recording = buffer;
+      trackState = "ready";
+    }, (error) => {
+      trackState = "failed";
+      console.warn("Could not load the Gatewave soundtrack; playing the built-in music.", error);
+    });
+  }
+
+  // Where the soundtrack is now, folded back into the loop.
+  function songPosition(now) {
+    const position = song.offset + Math.max(0, now - song.at);
+    if (position < track.loopEnd) return position;
+    return track.loopStart + (position - track.loopStart) % (track.loopEnd - track.loopStart);
+  }
+
+  function playSong(now) {
+    const source = context.createBufferSource();
+    source.buffer = recording;
+    source.loop = true;
+    source.loopStart = track.loopStart;
+    source.loopEnd = track.loopEnd;
+    const gain = context.createGain();
+    const at = now + 0.02;
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(track.level, at + FADE);
+    source.connect(gain).connect(duck);
+    const offset = resumeAt ?? track.start;
+    source.start(at, offset);
+    song = { source, gain, at, offset };
+  }
+
+  function stopSong(now, rewind) {
+    if (song) {
+      const { source, gain } = song;
+      resumeAt = songPosition(now);
+      if (context.state === "running" && now >= song.at) {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setValueAtTime(gain.gain.value, now);
+        gain.gain.linearRampToValueAtTime(0, now + FADE);
+        source.stop(now + FADE);
+      } else source.stop(now);
+      source.onended = () => {
+        source.disconnect();
+        gain.disconnect();
+      };
+      song = null;
+    }
+    if (rewind) resumeAt = null;
+    duck.gain.cancelScheduledValues(now);
+    duck.gain.setValueAtTime(1, now);
+  }
+
   function stop(rewind = false) {
     generation++;
     nextBeat = 0;
     if (rewind) step = 0;
     cooldowns.clear();
-    if (!context) return;
+    if (!context) {
+      if (rewind) resumeAt = null;
+      return;
+    }
     const now = context.currentTime;
+    stopSong(now, rewind);
     for (const { node, gain, start, end } of voices) {
       if (end <= now) continue;
       if (now < start || context.state !== "running") {
@@ -134,6 +225,7 @@ export function createAudio(onError, open = openContext) {
     const ready = () => {
       if (ticket !== generation) return;
       if (context.state !== "running") throw new Error(`Web Audio is ${context.state}.`);
+      decode();
       if (deploy) cue("deploy");
     };
     const failed = (error) => { if (ticket === generation) onError(error); };
@@ -164,6 +256,11 @@ export function createAudio(onError, open = openContext) {
     // Rapid fire and swarms share a small voice budget so gates and milestones stay audible.
     if (busy >= (goal || big || kind === "clear" || kind === "evolve" || lost ? 26 : accent ? 18 : 12)) return;
     cooldowns.set(key, now + (pause[kind] ?? 0.13));
+    if (song && DUCKED.has(key)) {
+      duck.gain.cancelScheduledValues(now);
+      duck.gain.setTargetAtTime(DUCK, now, 0.015);
+      duck.gain.setTargetAtTime(1, now + 0.2, 0.14);
+    }
     const tone = (from, to, duration, volume, type = "triangle", delay = 0, bus = effects) =>
       voice(bus, now + delay, duration, volume, type, from, to);
     const hiss = (bus, duration, volume, delay = 0) => voice(bus, now + delay, duration, volume, "noise");
@@ -249,6 +346,9 @@ export function createAudio(onError, open = openContext) {
     // Rebase after stalls rather than replaying missed beats into one frame.
     if (nextBeat < now) nextBeat = now + 0.012;
     if (nextBeat > now + LOOKAHEAD) return;
+    if (trackState === "ready" && !song) playSong(now);
+    // The recording (or the wait for it) replaces the synthesized band; only the alarm stays.
+    const band = trackState === "failed";
     const warden = enemies.some(({ kind }) => kind === "warden");
     const danger = player.units <= 3;
     while (nextBeat <= now + LOOKAHEAD) {
@@ -260,6 +360,14 @@ export function createAudio(onError, open = openContext) {
       const at = nextBeat;
       const note = (bus, pitch, duration, volume, type = "triangle", delay = 0) =>
         voice(bus, at + delay, duration, volume, type, hz(pitch));
+      if (!band) {
+        if (danger && (beat === 0 || beat === 2)) {
+          voice(music, at, 0.185, 0.087, "triangle", beat === 0 ? 310 : 255, 83);
+        }
+        nextBeat += SIXTEENTH;
+        step++;
+        continue;
+      }
       if (beat % 4 === 0 || warden && beat === 14) {
         voice(music, at, 0.17, warden ? 0.24 : 0.22, "sine", 150, 44);
       }
@@ -289,5 +397,5 @@ export function createAudio(onError, open = openContext) {
     }
   }
 
-  return { start, stop, cue, schedule };
+  return { start, stop, cue, schedule, preload };
 }

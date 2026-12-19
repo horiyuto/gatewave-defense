@@ -3,7 +3,7 @@ import test from "node:test";
 import { createAudio } from "../site/audio.mjs";
 import { createRun } from "../site/engine.mjs";
 
-function fixture(state = "running") {
+function fixture(state = "running", options = {}) {
   const sources = [];
   const parameter = () => ({
     setValueAtTime(value) { this.value = value; },
@@ -14,7 +14,7 @@ function fixture(state = "running") {
   const source = () => {
     const result = {
       ...node(), frequency: parameter(),
-      start(at) { this.started = at; },
+      start(at, offset) { this.started = at; this.offset = offset; },
       stop(at) { this.ends = at; },
     };
     sources.push(result);
@@ -38,8 +38,9 @@ function fixture(state = "running") {
     }),
     createBuffer: (_, size) => ({ getChannelData: () => new Float32Array(size) }),
     createOscillator: source, createBufferSource: source,
+    decodeAudioData: (data) => Promise.resolve({ duration: 21, data }),
   };
-  const audio = createAudio(assert.fail, () => { opens++; return context; });
+  const audio = createAudio(assert.fail, { open: () => { opens++; return context; }, load: null, ...options });
   return { audio, context, sources, wake: () => wake(), counts: () => [opens, resumes] };
 }
 
@@ -126,4 +127,69 @@ test("music changes with the scene and never fills in beats lost to a stall", ()
   const alarm = sources.slice(opening.length + caughtUp.length).map(({ frequency }) => frequency.value);
   assert.ok(alarm.includes(310));
   assert.notDeepEqual(alarm.filter((pitch) => pitch !== 310), opening);
+});
+
+const settle = () => new Promise(setImmediate);
+const TRACK = { url: "./bgm.m4a", start: 0.5, loopStart: 0.5, loopEnd: 20.5, level: 0.8 };
+const songs = (sources) => sources.filter(({ loop }) => loop);
+
+test("the soundtrack loops in place, resumes where it paused and rewinds for a new sortie", async () => {
+  const { audio, context, sources } = fixture("running", { track: TRACK, load: async () => new ArrayBuffer(8) });
+  const run = createRun();
+  audio.start(true);
+  await settle();
+  for (let i = 0; i < 3; i++) audio.schedule(run);
+  const [first, ...extra] = songs(sources);
+  assert.equal(extra.length, 0);
+  assert.deepEqual([first.loopStart, first.loopEnd, first.offset], [0.5, 20.5, 0.5]);
+
+  context.currentTime += 25;
+  audio.stop();
+  assert.ok(first.ends <= context.currentTime + 0.03);
+  audio.start();
+  audio.schedule(run);
+  const second = songs(sources)[1];
+  assert.ok(Math.abs(second.offset - (0.5 + (25 - 0.02) % 20)) < 1e-9, `resumed at ${second.offset}`);
+
+  audio.stop(true);
+  audio.start(true);
+  audio.schedule(run);
+  audio.schedule(run);
+  assert.deepEqual(songs(sources).map(({ offset }) => offset), [0.5, second.offset, 0.5]);
+  assert.ok(songs(sources).slice(0, -1).every(({ ends }) => ends !== undefined));
+});
+
+test("music waits silently for the soundtrack and a decode finishing during a pause stays quiet", async () => {
+  let deliver;
+  const { audio, sources } = fixture("running", { track: TRACK, load: () => new Promise((resolve) => { deliver = resolve; }) });
+  const run = createRun();
+  audio.start();
+  await settle();
+  audio.schedule(run);
+  assert.equal(sources.length, 0);
+  audio.stop();
+  deliver(new ArrayBuffer(8));
+  await settle();
+  await settle();
+  assert.equal(sources.length, 0);
+  audio.start();
+  audio.schedule(run);
+  assert.equal(songs(sources).length, 1);
+  assert.equal(sources.length, 1);
+});
+
+test("a soundtrack that cannot load leaves the built-in music playing", async () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const { audio, sources } = fixture("running", { track: TRACK, load: async () => { throw new Error("offline"); } });
+    audio.start();
+    await settle();
+    await settle();
+    audio.schedule(createRun());
+    assert.ok(sources.length > 0);
+    assert.equal(songs(sources).length, 0);
+  } finally {
+    console.warn = warn;
+  }
 });

@@ -166,7 +166,10 @@ function toggleSound() {
     console.warn("Could not save the Gatewave audio setting.", error);
   }
   audio.stop();
-  if (!muted) audioFailed = false;
+  if (!muted) {
+    audioFailed = false;
+    audio.preload();
+  }
   updateSoundButton();
   if (mode === "playing") beginAudio(false);
 }
@@ -382,6 +385,9 @@ window.addEventListener("blur", idle);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) idle();
 });
+
+// Fetch the soundtrack in the background so it is ready by the first deployment.
+if (!muted) addEventListener("load", () => setTimeout(audio.preload, 400), { once: true });
 
 new ResizeObserver(() => {
   view.resize();
