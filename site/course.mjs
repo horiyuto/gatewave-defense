@@ -71,7 +71,8 @@ export function pressure(wave) {
 const upgrade = (stat, op, value) => ({ stat, op, value });
 const recruits = (value) => upgrade("units", "add", value);
 const doubleTeam = upgrade("units", "multiply", 2);
-const power = (value) => upgrade("power", "multiply", value);
+const missiles = (value, op = "add") => upgrade("missile", op, value);
+const lasers = (value, op = "add") => upgrade("laser", op, value);
 const rate = (value) => upgrade("rate", "multiply", value);
 const range = (value) => upgrade("range", "multiply", value);
 const divideTeam = upgrade("units", "divide", 2);
@@ -81,15 +82,15 @@ const charge = (base, limit, increment = 2) => ({
 
 const openingGates = [
   [doubleTeam, recruits(2)],
-  [power(1.5), recruits(4)],
+  [missiles(2), recruits(4)],
   [charge(-4, 8), rate(1.5)],
   [doubleTeam, range(1.35)],
   [rate(1.5), recruits(-4)],
-  [charge(-6, 10), power(1.5)],
+  [charge(-6, 10), lasers(1)],
   [divideTeam, rate(1.5)],
-  [doubleTeam, power(1.5)],
+  [doubleTeam, missiles(2, "multiply")],
   [range(1.35), recruits(-6)],
-  [power(1.5), charge(-4, 10)],
+  [lasers(2), charge(-4, 10)],
 ];
 
 export function gateTime(index) {
@@ -102,13 +103,16 @@ export function gateOptions(index) {
   const band = Math.max(1, Math.round(1.32 ** Math.min(90, tier)));
   const team = recruits(26 * band);
   const grow = upgrade("units", "multiply", 1.65);
+  // Every other cycle a weapon gate adds a flat amount, so a late start can still catch up.
+  const missile = tier % 2 ? missiles(4 * band) : missiles(2, "multiply");
+  const laser = tier % 2 ? lasers(2 * band) : lasers(2, "multiply");
   const variants = [
-    [rate(1.3), doubleTeam],
-    [charge(-8 * band, 64 * band, 9 * band), power(1.45)],
+    [rate(1.35), doubleTeam],
+    [charge(-8 * band, 64 * band, 9 * band), missile],
     [team, range(1.25)],
-    [grow, rate(1.3)],
+    [grow, rate(1.35)],
     [recruits(-14 * band), doubleTeam],
-    [power(1.45), grow],
+    [laser, grow],
     [range(1.25), charge(-12 * band, 74 * band, 11 * band)],
     [team, divideTeam],
   ];

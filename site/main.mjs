@@ -1,7 +1,7 @@
 import { createAudio } from "./audio.mjs";
 import { SECTOR_WAVES, WAVE_TIME } from "./course.mjs";
 import { advance, CHAIN_GOAL, createPreview, createRun, MODULES, salvage, selectModule, setAim, STEP } from "./engine.mjs";
-import { compact, createView, gateMark, num, pointerLane, statNames } from "./view.mjs";
+import { compact, createView, gateMark, modelName, num, pointerLane, statNames } from "./view.mjs";
 
 const byId = (id) => document.getElementById(id);
 const canvas = byId("field");
@@ -15,7 +15,8 @@ const soundHint = byId("sound-hint");
 const announcement = byId("announcement");
 const progress = byId("progress");
 const units = byId("units");
-const power = byId("power");
+const missile = byId("missile");
+const laser = byId("laser");
 const rate = byId("rate");
 const range = byId("range");
 const score = byId("score");
@@ -116,7 +117,8 @@ function updateHud() {
     units.dataset.value = String(run.player.units);
     units.title = run.player.units.toLocaleString("ja-JP");
   }
-  text(power, `×${short(run.player.power)}`);
+  text(missile, run.player.missile < 10000 ? String(run.player.missile) : compact(run.player.missile));
+  text(laser, run.player.laser < 10000 ? String(run.player.laser) : compact(run.player.laser));
   text(rate, `${short(run.player.rate)}/秒`);
   text(range, `×${num(run.player.range)}`);
   const points = salvage(run);
@@ -170,7 +172,7 @@ function toggleSound() {
 }
 
 function feedback(events) {
-  view.events(events, run.elapsed);
+  view.events(events, run.elapsed, run.player);
   for (const event of events) {
     switch (event.kind) {
       case "gate":
@@ -181,7 +183,16 @@ function feedback(events) {
       case "burst":
         playCue("burst", { chain: event.chain, goal: event.chain === CHAIN_GOAL, big: event.enemy === "warden" });
         break;
-      case "hit": playCue("hit"); break;
+      case "hit": playCue("hit", event); break;
+      case "missile": playCue("missile", event); break;
+      case "blast": playCue("blast", event); break;
+      case "laser": playCue("laser", event); break;
+      case "evolve":
+        if (event.tier > event.from) {
+          playCue("evolve", event);
+          text(announcement, `機体が${modelName(event.tier)}に進化しました。`);
+        }
+        break;
       case "shot": playCue("shot", event); break;
       case "charge": playCue("charge"); break;
       case "weapon":

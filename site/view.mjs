@@ -1,5 +1,5 @@
 import { SECTOR_WAVES } from "./course.mjs";
-import { CHAIN_GOAL, CHAIN_TIME, effectIncrement, gateAtCap, GATE_LANES, gateSide, upcoming } from "./engine.mjs";
+import { CHAIN_GOAL, CHAIN_TIME, effectIncrement, FIELD_Z, gateAtCap, GATE_LANES, gateSide, LASER_TIME, laserWidth, shotReach, tierOf } from "./engine.mjs";
 
 const W = 480;
 const H = 760;
@@ -7,24 +7,29 @@ const CX = W / 2;
 const ROAD = 200;
 const VP = 118;
 const FRONT = 606;
-// Viewing distance in field units. The engagement zone uses a true pinhole perspective;
-// past FAR_FIELD the inbound approach is compressed towards the vanishing point.
+// Viewing distance in field units. Up to NEAR the field uses a true pinhole perspective;
+// beyond it the scale keeps shrinking at a slowly easing rate, so the far edge of the field
+// (FIELD_Z) lands just under the horizon and arrivals glide in at a steady pace.
 const LENS = 0.56;
-const FAR_FIELD = 1;
-const LEAD = 2.6;
+const NEAR = 0.6;
+const NEAR_SCALE = LENS / (LENS + NEAR);
+const NEAR_SLOPE = LENS / (LENS + NEAR) ** 2;
+const DECAY = 0.53;
 const SELECTION_RANGE = 0.62;
 const RES = 3;
-const DRONE_BUDGET = 96;
+const DRONE_BUDGET = 99;
 const mint = "#67ffdc";
 const lilac = "#cbb8ff";
 const coral = "#ff907e";
 const amber = "#ffce75";
 const azure = "#8fd8ff";
+const pink = "#ff9bd2";
 const gold = "#ffe9a0";
 const mono = 'ui-monospace, "Cascadia Code", monospace';
 const sans = "system-ui, sans-serif";
 
-export const statNames = { units: "隊員", power: "火力", rate: "連射", range: "射程" };
+export const statNames = { units: "隊員", missile: "ミサイル", laser: "レーザー", rate: "連射", range: "射程" };
+const statColors = { units: mint, missile: pink, laser: azure, rate: lilac, range: lilac };
 export const num = (value) => Number(value.toFixed(2)).toString();
 
 export function compact(value) {
@@ -54,27 +59,44 @@ export function gateCaption(player, effect) {
   };
 }
 
-// How the army is drawn. Up to 35 troops every drone is shown; after that each doubling adds
-// drones up to a fixed budget, and from 1,000 troops each tenfold upgrades a third of the
-// formation to a heavier frame, so the army keeps visibly changing all the way to one trillion.
+// How the army is drawn. Each tenfold (10, 100, 1,000 ... one trillion) brings a new drone
+// model. Up to 99 troops every drone is shown; from 100 on, a decade starts with 24 drones of
+// the new model and fills back up to 99, so every gate visibly grows or shrinks the formation.
 export function formation(units) {
-  if (units <= 0) return { drones: 0, columns: 7, rank: 0, tier: 0, share: 0 };
-  const drones = units <= 35 ? units : Math.min(DRONE_BUDGET, Math.round(35 + 8.7 * Math.log2(units / 35)));
-  const rank = Math.max(0, (Math.log10(units) - 3) / 3);
-  const tier = Math.min(3, Math.floor(rank));
-  return { drones, columns: drones <= 35 ? 7 : drones <= 63 ? 9 : 11, rank, tier, share: rank - tier };
+  if (units <= 0) return { drones: 0, columns: 7, tier: 0 };
+  const tier = tierOf(units);
+  const drones = tier <= 1 ? units : Math.min(DRONE_BUDGET, Math.round(24 * (units / 10 ** tier) ** 0.6155));
+  return { drones, columns: drones <= 35 ? 7 : drones <= 63 ? 9 : 11, tier };
 }
 
-const reach = (z) => z > FAR_FIELD ? z + 3 * (z - FAR_FIELD) ** 2 : z;
-const haze = (z) => z <= 1.02 ? 1 : Math.max(0.1, 1 - (z - 1.02) / 0.85);
+// Hull light / mid / dark, accent and secondary glow for each drone model.
+export const MODELS = [
+  ["#5fc4dd", "#1a5470", "#0b2230", mint, "#d8fff4"],
+  ["#9fe4ff", "#2a5f9a", "#0d1f3c", azure, "#e6f7ff"],
+  ["#b8c0ff", "#3a3f9a", "#12143a", "#9fa8ff", "#eef0ff"],
+  ["#e0d4ff", "#5a3f9a", "#1e1238", lilac, "#f4eeff"],
+  ["#ffd0ff", "#8a3a9a", "#2a1034", "#f59cff", "#fff0ff"],
+  ["#ffd0e8", "#9a3a6a", "#2e1024", pink, "#fff0f7"],
+  ["#ffd2c4", "#9a4a3a", "#2e1410", coral, "#fff1ea"],
+  ["#ffe0c0", "#a0602a", "#301a0c", "#ffae6f", "#fff3e4"],
+  ["#fff0c8", "#a07a2a", "#2e220c", amber, "#fff8e2"],
+  ["#fffdf2", "#c9b16a", "#5b4418", gold, "#fffbe8"],
+  ["#e0fff0", "#2f9a6a", "#0c2a1e", "#7dffb0", "#ecfff4"],
+  ["#ffffff", "#8ab0c8", "#263848", "#e8fbff", "#c6f4ff"],
+  ["#fffbe6", "#d9b24a", "#4a2a10", "#fff2a8", "#ff9bd2"],
+];
+export const modelName = (tier) => `Mk.${tier + 1}`;
+
+const project = (x, z, height = 0) => at(x, depthOf(z), height);
+const scaleAt = (z) => z <= NEAR ? LENS / (LENS + z) :
+  Math.max(0.004, NEAR_SCALE + NEAR_SLOPE / DECAY * Math.expm1(-DECAY * (z - NEAR)));
+const depthOf = (z) => LENS / scaleAt(z) - LENS;
+// Arrivals fade in out of the horizon haze over the last stretch of the field.
+const haze = (z) => Math.min(1, Math.max(0, (FIELD_Z + 0.03 - z) / 0.38));
 
 function at(x, distance, height = 0) {
   const s = LENS / (LENS + distance);
   return [CX + x * ROAD * s, VP + (FRONT - VP - height) * s, s];
-}
-
-function project(x, z, height = 0) {
-  return at(x, reach(z), height);
 }
 
 // Lane under a pointer at the front row, where gates are decided.
@@ -138,6 +160,34 @@ function stamp(ctx, sprite, x, y, s) {
   ctx.drawImage(sprite.canvas, x - sprite.ox * s, y - sprite.oy * s, sprite.width * s, sprite.height * s);
 }
 
+// Crops a baked sprite to its painted pixels. Drones are stamped up to 99 times a frame and
+// the smaller models fill only part of the box sized for the largest one.
+function trim(sprite, res) {
+  const { canvas } = sprite;
+  const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+  let left = canvas.width, right = -1, top = canvas.height, bottom = -1;
+  for (let y = 0; y < canvas.height; y++) {
+    for (let x = 0; x < canvas.width; x++) {
+      if (data[(y * canvas.width + x) * 4 + 3] === 0) continue;
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
+    }
+  }
+  if (right < 0) return sprite;
+  left = Math.max(0, left - 1);
+  top = Math.max(0, top - 1);
+  const cropped = document.createElement("canvas");
+  cropped.width = Math.min(canvas.width, right + 2) - left;
+  cropped.height = Math.min(canvas.height, bottom + 2) - top;
+  cropped.getContext("2d").drawImage(canvas, -left, -top);
+  return {
+    canvas: cropped, width: cropped.width / res, height: cropped.height / res,
+    ox: sprite.ox - left / res, oy: sprite.oy - top / res,
+  };
+}
+
 const enemyLooks = {
   scout: { color: coral, width: 22, top: -40 },
   dart: { color: coral, width: 20, top: -45 },
@@ -186,51 +236,89 @@ function paintEnemy(c, kind, color) {
   }
 }
 
-function paintDrone(c, tier, accent) {
+// Thirteen models, one per tenfold. Each adds a visible part on top of the last one:
+// fins, twin engines, wing pods, cannons, swept wings, a third engine, armour, a halo,
+// forward blades, a crown and finally an aura, while the hull grows and changes colour.
+function paintDrone(c, tier) {
+  const [light, mid, dark, accent, second] = MODELS[tier];
+  const nose = -31 - tier * 1.3;
+  const half = 10 + Math.min(4, tier * 0.5);
+  const body = (top, bottom) => vertical(c, top, bottom, [[0, light], [0.45, mid], [1, dark]]);
   const hull = tier >= 2 ?
-    [[-13, -2], [-11, -19], [-4, -27], [0, -36], [4, -27], [11, -19], [13, -2], [0, -9]] :
-    [[-10, -3], [-8, -17], [0, -31], [8, -17], [10, -3], [0, -9]];
-  const flame = c.createLinearGradient(0, -6, 0, 18);
+    [[-half - 3, -2], [-half - 1, -19], [-4, nose + 9], [0, nose], [4, nose + 9], [half + 1, -19], [half + 3, -2], [0, -9]] :
+    [[-half, -3], [-half + 2, -17], [0, nose], [half - 2, -17], [half, -3], [0, -9]];
+  const flame = c.createLinearGradient(0, -6, 0, 20);
   flame.addColorStop(0, "#ffffff");
   flame.addColorStop(0.3, accent);
   flame.addColorStop(1, `${accent}00`);
-  for (const x of tier >= 2 ? [-6, 6] : [0]) poly(c, [[x - 5, -6], [x, 18], [x + 5, -6]], flame);
+  for (const x of tier < 2 ? [0] : tier < 6 ? [-6, 6] : [-9, 0, 9]) {
+    poly(c, [[x - 5, -6], [x, 18 + tier * 0.6], [x + 5, -6]], flame);
+  }
+  if (tier >= 5) {
+    for (const side of [-1, 1]) {
+      const reach = 32 + tier;
+      poly(c, [[side * 8, -24], [side * reach, -5], [side * (reach - 4), 4], [side * 10, -6]], body(-24, 4), accent, 1.4);
+      line(c, [[side * 12, -19], [side * (reach - 3), -3]], `${second}aa`, 1.2);
+    }
+  }
+  if (tier >= 9) {
+    for (const side of [-1, 1]) {
+      poly(c, [[side * 10, -31], [side * 40, -33], [side * 35, -26], [side * 12, -23]], vertical(c, -33, -23, [[0, second], [1, mid]]), accent, 1.2);
+    }
+  }
   if (tier >= 1) {
     for (const side of [-1, 1]) {
-      const pod = [[side * 9, -2], [side * 17, -6], [side * 18, -17], [side * 11, -15]];
-      poly(c, pod, vertical(c, -17, -2, [[0, tier >= 3 ? "#fff6d8" : "#4a3f7a"], [1, "#151a36"]]), tier >= 3 ? gold : lilac, 1.4);
+      poly(c, [[side * 9, -2], [side * 18, -6], [side * 19, -18], [side * 11, -15]], vertical(c, -18, -2, [[0, mid], [1, dark]]), accent, 1.4);
     }
   }
   if (tier >= 3) {
     for (const side of [-1, 1]) {
-      poly(c, [[side * 6, -20], [side * 26, -8], [side * 22, -3], [side * 8, -9]], vertical(c, -20, -3, [[0, "#fffef5"], [1, "#a98c43"]]), gold, 1.2);
+      poly(c, [[side * 17, -24], [side * 23, -24], [side * 23, -3], [side * 17, -3]], body(-24, -3), accent, 1.2);
+      line(c, [[side * 20, -27], [side * 20, -23]], second, 2);
     }
   }
   c.save();
   c.translate(0, 4);
   poly(c, hull, "#041620");
   c.restore();
-  const body = tier >= 3 ? [[0, "#fffdf2"], [0.5, "#c9b16a"], [1, "#5b4418"]] :
-    tier >= 2 ? [[0, "#ffe1a8"], [0.45, "#8a5a2a"], [1, "#2a1a10"]] :
-      [[0, "#5fc4dd"], [0.45, "#1a5470"], [1, "#0b2230"]];
-  poly(c, hull, vertical(c, tier >= 2 ? -36 : -31, 0, body), accent, 1.8);
-  line(c, tier >= 2 ? [[-11, -19], [-4, -27], [0, -36], [4, -27], [11, -19]] : [[-8, -17], [0, -31], [8, -17]], "#ffffffaa", 1.1);
-  poly(c, [[-4, -16], [0, -22], [4, -16], [0, -12]], "#e6fff6");
-  if (tier >= 2) {
-    line(c, [[-9, -12], [-9, -30]], accent, 2.2);
-    line(c, [[9, -12], [9, -30]], accent, 2.2);
+  poly(c, hull, body(nose, 0), accent, 1.8);
+  line(c, tier >= 2 ? [[-half - 1, -19], [-4, nose + 9], [0, nose], [4, nose + 9], [half + 1, -19]] :
+    [[-half + 2, -17], [0, nose], [half - 2, -17]], "#ffffffaa", 1.1);
+  if (tier >= 7) {
+    for (const side of [-1, 1]) {
+      poly(c, [[side * 3, -12], [side * (half + 2), -10], [side * (half + 1), -20], [side * 4, -24]], body(-24, -10), second, 1.1);
+    }
   }
+  if (tier >= 4) {
+    for (const side of [-1, 1]) {
+      line(c, [[side * 6, -14], [side * 6, nose + 4]], accent, 2.6);
+      c.fillStyle = "#ffffff";
+      c.fillRect(side * 6 - 1.5, nose + 2, 3, 3);
+    }
+  }
+  poly(c, [[-4, -16], [0, -23], [4, -16], [0, -12]], second);
   line(c, [[-7, -5], [-7, -1]], accent, 2);
   line(c, [[7, -5], [7, -1]], accent, 2);
-  if (tier >= 3) {
-    c.strokeStyle = "#fff4c4";
-    c.lineWidth = 1.4;
+  if (tier >= 8) {
+    c.strokeStyle = second;
+    c.lineWidth = 1.6;
+    for (const ring of tier >= 12 ? [0, 1] : [0]) {
+      c.beginPath();
+      c.ellipse(0, nose - 7 - ring * 5, 9 + (tier - 8) * 1.5 + ring * 5, 3 + ring, 0, 0, Math.PI * 2);
+      c.stroke();
+    }
+  }
+  if (tier >= 10) {
+    for (const dx of [-6, 0, 6]) poly(c, [[dx - 2.5, nose + 1], [dx, nose - (dx ? 7 : 11)], [dx + 2.5, nose + 1]], accent, "#ffffff", 0.8);
+  }
+  if (tier >= 11) {
+    c.strokeStyle = `${second}99`;
+    c.lineWidth = 2;
     c.beginPath();
-    c.ellipse(0, -42, 9, 3, 0, 0, Math.PI * 2);
+    c.ellipse(0, -12, 30, 8, 0, 0, Math.PI * 2);
     c.stroke();
   }
 }
-
 function paintCrate(c) {
   const front = [[-28, -3], [-28, -40], [22, -40], [22, -3]];
   const side = [[22, -3], [22, -40], [32, -47], [32, -10]];
@@ -278,8 +366,8 @@ function createArt() {
           variant === "flash" ? "#fff6d8" : null);
       });
     },
-    drone(tier, accent) {
-      return get(`drone:${tier}:${accent}`, () => bake(60, 66, 30, 50, (c) => paintDrone(c, tier, accent), null, 2));
+    drone(tier) {
+      return get(`drone:${tier}`, () => trim(bake(100, 92, 50, 70, (c) => paintDrone(c, tier), null, 2), 2));
     },
     crate: () => get("crate", () => bake(80, 64, 36, 54, paintCrate)),
     crateFlash: () => get("crate:flash", () => bake(80, 64, 36, 54, paintCrate, "#fff6d8")),
@@ -454,20 +542,44 @@ function track(ctx, time, neon) {
   line(ctx, [project(-0.99, 0), project(0.99, 0)], "#73e7e344", 2);
 }
 
-function drawGate(ctx, gate, player, fog, ghost) {
-  const targeted = gate.chosen ?? (gate.z < SELECTION_RANGE ? gateSide(player.x) : null);
+function drawGateFrame(ctx, lane, z, y, s, color, selected, tall) {
+  const half = 0.47;
+  const pillar = 0.035;
   const depth = 0.035;
+  const p = (dx, height, back = 0) => project(lane + dx, z + back, height);
+  const curtain = vertical(ctx, y - tall * s, y, [[0, `${color}8a`], [1, `${color}10`]]);
+  poly(ctx, [p(-half, 0), p(-half, tall - 12), p(half, tall - 12), p(half, 0)], curtain);
+  for (let level = 18; level < tall - 14; level += 14) {
+    line(ctx, [p(-half, level), p(half, level)], `${color}26`, Math.max(0.6, s));
+  }
+  for (const edge of [-half, half]) {
+    const inner = lane + edge > 0 ? edge - pillar : edge + pillar;
+    poly(ctx, [p(inner, 0), p(inner, tall), p(inner, tall, depth), p(inner, 0, depth)], "#17213c", `${color}66`, 1);
+    poly(ctx, [p(edge - pillar, tall), p(edge + pillar, tall), p(edge + pillar, tall, depth), p(edge - pillar, tall, depth)], `${color}cc`);
+    poly(ctx, [p(edge - pillar, 0), p(edge - pillar, tall), p(edge + pillar, tall), p(edge + pillar, 0)],
+      vertical(ctx, y - tall * s, y, [[0, "#3d4a78"], [1, "#121a33"]]), color, Math.max(1, 2 * s));
+    line(ctx, [p(edge, 4), p(edge, tall * 0.4)], color, Math.max(1.4, 5 * s));
+  }
+  poly(ctx, [p(-half, tall), p(half, tall), p(half, tall, depth), p(-half, tall, depth)], `${color}aa`);
+  poly(ctx, [p(-half, tall - 12), p(-half, tall), p(half, tall), p(half, tall - 12)], "#1b2546", color, Math.max(1, 2 * s));
+  if (selected) {
+    poly(ctx, [p(-half - 0.05, -2), p(-half - 0.05, tall + 5), p(half + 0.05, tall + 5), p(half + 0.05, -2)], null, "#ffffff", Math.max(2, 3.5 * s));
+  }
+}
+
+// Frames go in depth order with the scenery; boards are painted after the fire so
+// dense volleys streaming past never hide the formulas.
+function drawGate(ctx, gate, player, fog, board = false) {
+  const targeted = gate.chosen ?? (gate.z < SELECTION_RANGE ? gateSide(player.x) : null);
   for (const [side, effect] of gate.options.entries()) {
     const lane = GATE_LANES[side];
     const [x, y, s] = project(lane, gate.z);
     const risky = effect.op === "divide" || effect.value < 0;
-    const color = risky ? coral : effect.stat === "units" ? mint : lilac;
+    const color = risky ? coral : statColors[effect.stat];
     const selected = targeted === side;
-    const half = 0.47;
-    const pillar = 0.035;
     const tall = 117;
     ctx.save();
-    if (selected && gate.chosen === null) {
+    if (!board && selected && gate.chosen === null) {
       const outer = side ? 1 : -1;
       const beam = ctx.createLinearGradient(0, y, 0, FRONT);
       beam.addColorStop(0, `${color}50`);
@@ -480,27 +592,18 @@ function drawGate(ctx, gate, player, fog, ghost) {
       ctx.restore();
       continue;
     }
-    const p = (dx, height, back = 0) => project(lane + dx, gate.z + back, height);
-    const curtain = vertical(ctx, y - tall * s, y, [[0, `${color}8a`], [1, `${color}10`]]);
-    poly(ctx, [p(-half, 0), p(-half, tall - 12), p(half, tall - 12), p(half, 0)], curtain);
-    for (let level = 18; level < tall - 14; level += 14) {
-      line(ctx, [p(-half, level), p(half, level)], `${color}26`, Math.max(0.6, s));
+    if (!board) {
+      drawGateFrame(ctx, lane, gate.z, y, s, color, selected, tall);
+      ctx.restore();
+      continue;
     }
-    for (const edge of [-half, half]) {
-      const inner = lane + edge > 0 ? edge - pillar : edge + pillar;
-      poly(ctx, [p(inner, 0), p(inner, tall), p(inner, tall, depth), p(inner, 0, depth)], "#17213c", `${color}66`, 1);
-      poly(ctx, [p(edge - pillar, tall), p(edge + pillar, tall), p(edge + pillar, tall, depth), p(edge - pillar, tall, depth)], `${color}cc`);
-      poly(ctx, [p(edge - pillar, 0), p(edge - pillar, tall), p(edge + pillar, tall), p(edge + pillar, 0)],
-        vertical(ctx, y - tall * s, y, [[0, "#3d4a78"], [1, "#121a33"]]), color, Math.max(1, 2 * s));
-      line(ctx, [p(edge, 4), p(edge, tall * 0.4)], color, Math.max(1.4, 5 * s));
-    }
-    poly(ctx, [p(-half, tall), p(half, tall), p(half, tall, depth), p(-half, tall, depth)], `${color}aa`);
-    poly(ctx, [p(-half, tall - 12), p(-half, tall), p(half, tall), p(half, tall - 12)], "#1b2546", color, Math.max(1, 2 * s));
-    if (selected) {
-      poly(ctx, [p(-half - 0.05, -2), p(-half - 0.05, tall + 5), p(half + 0.05, tall + 5), p(half + 0.05, -2)], null, "#ffffff", Math.max(2, 3.5 * s));
-    }
-
     if (gate.z < -0.05) {
+      ctx.restore();
+      continue;
+    }
+    // Far gates are tiny; their boards fade in as they come out of the haze.
+    ctx.globalAlpha *= Math.min(1, Math.max(0, (1.8 - gate.z) / 0.45));
+    if (ctx.globalAlpha <= 0.01) {
       ctx.restore();
       continue;
     }
@@ -521,7 +624,7 @@ function drawGate(ctx, gate, player, fog, ghost) {
     ctx.font = `750 21px ${sans}`;
     ctx.fillStyle = "#f4f8ff";
     ctx.fillText(caption.stat, 0, lift + 73, 150);
-    if (caption.charge && !ghost) {
+    if (caption.charge) {
       ctx.fillStyle = "#1c2032";
       ctx.fillRect(-53, lift + 80, 106, 23);
       ctx.font = `800 16px ${sans}`;
@@ -593,9 +696,7 @@ function drawCrate(ctx, crate, art, fog) {
   ctx.globalAlpha = 1;
 }
 
-const droneScale = [1, 1.1, 1.22, 1.34];
-
-function drawSquad(ctx, player, time, preview, gate, art) {
+function drawSquad(ctx, player, time, preview, gate, art, glowUp) {
   const z = preview ? 0.38 : 0;
   const army = formation(player.units);
   if (gate && !preview && player.units > 0) {
@@ -603,33 +704,33 @@ function drawSquad(ctx, player, time, preview, gate, art) {
     line(ctx, [project(0, 0.02), project(0, Math.min(SELECTION_RANGE, gate.z + 0.08))], "#ffffff44", 2);
   }
   if (!army.drones) return;
+  const [, , , accent] = MODELS[army.tier];
   const halfWidth = Math.min(0.225, 0.99 - Math.abs(player.x));
   const rows = Math.ceil(army.drones / army.columns);
   const rowGap = Math.min(0.026, 0.13 / rows);
   const [gx, gy, gs] = project(player.x, z - rows * rowGap * 0.5);
   ctx.globalCompositeOperation = "lighter";
-  ctx.globalAlpha = Math.min(0.75, 0.22 + 0.1 * army.rank + (player.units > 35 ? 0.1 : 0));
-  const aura = (60 + 16 * army.rank + Math.min(30, army.drones * 0.3)) * gs;
-  const glow = art.glow(army.tier >= 3 ? gold : player.weapon ? amber : mint);
+  ctx.globalAlpha = Math.min(0.9, 0.24 + 0.035 * army.tier + 0.5 * glowUp);
+  const aura = (60 + 5 * army.tier + Math.min(30, army.drones * 0.3)) * gs * (1 + 0.7 * glowUp);
+  const glow = art.glow(accent);
   ctx.drawImage(glow.canvas, gx - aura, gy - aura * 0.55, aura * 2, aura * 1.1);
   ctx.globalCompositeOperation = "source-over";
   ctx.globalAlpha = 0.85;
   stamp(ctx, art.shadow(), gx, gy, gs * (halfWidth * ROAD * 2.4 + 20) / 100);
   ctx.globalAlpha = 1;
 
-  const upgraded = Math.round(army.share * army.drones);
-  const baseAccent = player.weapon ? amber : mint;
-  const accentOf = (tier) => tier === 0 ? baseAccent : tier === 1 ? lilac : tier === 2 ? amber : gold;
-  let index = 0;
+  // A fresh model starts with fewer, larger drones that fill out as the decade grows.
+  const crowd = army.tier >= 2 ? 1 + 0.22 * (DRONE_BUDGET - army.drones) / 75 : 1;
+  const size = 0.9 * (1 + 0.025 * army.tier) * crowd * (1 + 0.3 * glowUp);
+  const sprite = art.drone(army.tier);
   for (let row = 0; row < rows; row++) {
     const count = Math.min(army.columns, army.drones - row * army.columns);
     const spacing = count > 1 ? halfWidth * 2 / (army.columns - 1) : 0;
-    for (let i = 0; i < count; i++, index++) {
-      const tier = Math.min(3, army.tier + (army.drones - 1 - index < upgraded ? 1 : 0));
+    for (let i = 0; i < count; i++) {
       const offset = (i - (count - 1) / 2) * spacing;
       const [x, y, s] = project(player.x + offset, z - row * rowGap);
       const bob = Math.sin(time * 8 + row + i * 0.7) * 1.4 * s;
-      stamp(ctx, art.drone(tier, accentOf(tier)), x, y + bob - 3 * s, s * droneScale[tier] * 0.9);
+      stamp(ctx, sprite, x, y + bob - 3 * s, s * size);
     }
   }
   if (preview) return;
@@ -637,34 +738,41 @@ function drawSquad(ctx, player, time, preview, gate, art) {
     for (const side of [-1, 1]) {
       const lateral = Math.max(-1, Math.min(1, player.x + 0.33 * side));
       const [dx, dy, ds] = project(lateral, z + 0.056, 26);
-      stamp(ctx, art.drone(1, lilac), dx, dy, ds * 0.8);
+      stamp(ctx, art.drone(3), dx, dy, ds * 0.75);
     }
   }
-  const [bx, by] = project(player.x, z, 52 + 9 * army.tier);
+  const [bx, by] = project(player.x, z, 58 + 1.6 * army.tier + 12 * crowd);
   const label = player.units < 10000 ? String(player.units) : compact(player.units);
+  const model = modelName(army.tier);
   ctx.font = `800 14px ${mono}`;
-  const width = ctx.measureText(label).width + 16;
-  ctx.globalAlpha = 0.82;
-  ctx.fillStyle = "#08101ecc";
-  ctx.fillRect(bx - width / 2, by - 21, width, 18);
-  ctx.fillStyle = army.tier >= 3 ? gold : mint;
-  ctx.fillRect(bx - width / 2, by - 4, width, 2);
+  const width = ctx.measureText(label).width;
+  ctx.font = `800 10px ${mono}`;
+  const chip = ctx.measureText(model).width + 8;
+  const total = chip + width + 14;
+  const left = bx - total / 2;
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "#08101e";
+  ctx.fillRect(left, by - 21, total, 18);
+  ctx.fillStyle = accent;
+  ctx.fillRect(left, by - 21, chip, 18);
+  ctx.fillRect(left, by - 4, total, 2);
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(label, bx, by - 12);
+  ctx.fillStyle = "#08101e";
+  ctx.fillText(model, left + chip / 2, by - 12);
+  ctx.font = `800 14px ${mono}`;
+  ctx.fillStyle = accent;
+  ctx.fillText(label, left + chip + 7 + width / 2, by - 12);
   ctx.globalAlpha = 1;
 }
 
-const shotColors = {
-  main: ["#69ffdc", "#e0fff3"],
-  enhanced: ["#ffbd64", "#fff1bd"],
-  wing: [azure, "#eef8ff"],
-};
-
-function drawShots(ctx, shots, art) {
+function drawShots(ctx, shots, art, tier) {
   if (!shots.length) return;
+  const [, , , accent, second] = MODELS[tier];
+  const widen = 1 + 0.05 * tier;
+  const styles = [["main", accent, second, 1.6], ["enhanced", accent, "#ffffff", 2.1], ["wing", azure, "#eef8ff", 1.2]];
   ctx.globalCompositeOperation = "lighter";
-  for (const [style, [glow, core]] of Object.entries(shotColors)) {
+  for (const [style, glow, core, halo] of styles) {
     const heads = [];
     const outer = new Path2D();
     const inner = new Path2D();
@@ -689,8 +797,8 @@ function drawShots(ctx, shots, art) {
             target.lineTo(tx + 1.2 * ts * scale, ty);
             target.closePath();
           };
-          if (k === 0) quad(outer, shot.wing ? 1.2 : 1.6);
-          quad(inner, k ? 0.6 : 0.42);
+          if (k === 0) quad(outer, halo * widen);
+          quad(inner, (k ? 0.6 : 0.42) * widen);
           if (k === 0 && i === Math.floor(middle)) heads.push([hx, hy, hs]);
         }
       }
@@ -704,7 +812,7 @@ function drawShots(ctx, shots, art) {
     ctx.globalAlpha = 0.8;
     const sprite = art.glow(glow);
     for (const [hx, hy, hs] of heads) {
-      const size = 12 * Math.max(hs, 0.3);
+      const size = 12 * Math.max(hs, 0.3) * widen;
       ctx.drawImage(sprite.canvas, hx - size, hy - size, size * 2, size * 2);
     }
     ctx.globalAlpha = 1;
@@ -712,6 +820,74 @@ function drawShots(ctx, shots, art) {
   ctx.globalCompositeOperation = "source-over";
 }
 
+// Same flight path the engine uses, lifted into an arc that peaks mid-flight.
+function missileAt(missile, p) {
+  const x = missile.x0 + (missile.tx - missile.x0) * p * (2 - p);
+  const z = missile.z0 + (missile.tz - missile.z0) * p * p;
+  return project(x, z, 16 + Math.sin(Math.PI * p) * (46 + 64 * Math.min(1.6, missile.tz)));
+}
+
+function drawMissiles(ctx, missiles, art) {
+  if (!missiles.length) return;
+  const smoke = new Path2D();
+  const core = new Path2D();
+  const heads = [];
+  for (const missile of missiles) {
+    const p = Math.min(1, missile.t / missile.time);
+    const head = missileAt(missile, p);
+    const trail = [head];
+    for (let k = 1; k <= 6; k++) trail.push(missileAt(missile, Math.max(0, p - k * 0.045)));
+    smoke.moveTo(trail[0][0], trail[0][1]);
+    for (const [x, y] of trail) smoke.lineTo(x, y);
+    core.moveTo(trail[0][0], trail[0][1]);
+    for (const [x, y] of trail.slice(1, 3)) core.lineTo(x, y);
+    heads.push([head, missile.rounds]);
+  }
+  ctx.globalCompositeOperation = "lighter";
+  ctx.lineCap = "round";
+  ctx.globalAlpha = 0.35;
+  ctx.strokeStyle = pink;
+  ctx.lineWidth = 4;
+  ctx.stroke(smoke);
+  ctx.globalAlpha = 0.9;
+  ctx.strokeStyle = "#fff3f9";
+  ctx.lineWidth = 1.6;
+  ctx.stroke(core);
+  const sprite = art.glow(pink);
+  for (const [[x, y, s], rounds] of heads) {
+    const size = 11 * Math.max(s, 0.35) * (1 + 0.12 * Math.log10(rounds));
+    ctx.drawImage(sprite.canvas, x - size, y - size, size * 2, size * 2);
+  }
+  ctx.lineCap = "butt";
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+}
+
+function drawLaser(ctx, player, time, art) {
+  if (!player.laser || !(player.laserTime > 0)) return;
+  const fade = Math.min(1, player.laserTime / 0.08) * Math.min(1, 0.25 + (LASER_TIME - player.laserTime) / 0.05);
+  const reach = Math.min(shotReach(player), FIELD_Z + 0.04);
+  const width = laserWidth(player.laser) * ROAD * (1 + 0.08 * Math.sin(time * 90));
+  const near = project(player.x, 0.03, 16);
+  const far = project(player.x, reach, 16);
+  const beam = (scale, color, alpha) => {
+    ctx.globalAlpha = alpha * fade;
+    poly(ctx, [[near[0] - width * near[2] * scale, near[1]], [far[0] - width * far[2] * scale, far[1]],
+      [far[0] + width * far[2] * scale, far[1]], [near[0] + width * near[2] * scale, near[1]]], color);
+  };
+  ctx.globalCompositeOperation = "lighter";
+  beam(2.2, azure, 0.22);
+  beam(1, azure, 0.55);
+  beam(0.32, "#ffffff", 0.95);
+  const sprite = art.glow(azure);
+  ctx.globalAlpha = fade;
+  for (const [x, y, s] of [near, far]) {
+    const size = (18 + width * 0.6) * Math.max(s, 0.25);
+    ctx.drawImage(sprite.canvas, x - size, y - size, size * 2, size * 2);
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+}
 const amountOf = (value) => value < 1e4 ? String(Math.max(1, Math.round(value))) : compact(value);
 const LIMITS = { sparks: 240, flares: 56, rings: 20, numbers: 7 };
 
@@ -733,6 +909,7 @@ export function createView(canvas) {
   let chainGoalUntil = 0;
   let shakeUntil = 0;
   let shakePower = 0;
+  let evolveAt = -9;
 
   function resize() {
     const ratio = Math.min(devicePixelRatio || 1, 2);
@@ -751,6 +928,7 @@ export function createView(canvas) {
     flash = 0;
     chainGoalUntil = 0;
     shakeUntil = 0;
+    evolveAt = -9;
   }
 
   const calm = () => reducedMotion.matches;
@@ -790,7 +968,12 @@ export function createView(canvas) {
     shakeUntil = Math.max(shakeUntil, time + duration);
   }
 
-  function events(list, time) {
+  let squadX = 0;
+  let tierColor = mint;
+
+  function events(list, time, player) {
+    squadX = player.x;
+    tierColor = MODELS[tierOf(player.units)][3];
     for (const event of list) {
       const { kind } = event;
       if (kind === "wave") {
@@ -813,12 +996,49 @@ export function createView(canvas) {
         continue;
       }
       if (kind === "shot") continue;
+      if (kind === "evolve") {
+        const color = MODELS[event.tier][3];
+        if (event.tier < event.from) {
+          message = { text: `${modelName(event.tier)} に後退`, color: coral, end: time + 1.2 };
+          continue;
+        }
+        evolveAt = time;
+        message = { text: `機体進化！ ${modelName(event.tier)}`, color, end: time + 2 };
+        flash = time + 0.35;
+        flashColor = color;
+        const [x, y] = project(squadX, 0, 30);
+        addFlare(x, y, 170, color, time, 0.6, 2);
+        addFlare(x, y, 90, "#ffffff", time, 0.3, 1.6);
+        addRing(x, project(squadX, 0)[1], 230, color, time, 0.7);
+        burstSparks(x, y, 1, 36, color, time, { speed: 1.7, lift: 120, life: 0.8, width: 3 });
+        burstSparks(x, y, 1, 16, "#ffffff", time, { speed: 1.1, lift: 90, life: 0.5, width: 2 });
+        shake(3, time, 0.3);
+        continue;
+      }
+      if (kind === "missile") {
+        for (const side of [-1, 1]) {
+          const [x, y] = project(squadX + side * 0.09, 0.03, 18);
+          addFlare(x, y, 26, pink, time, 0.16, 1.4);
+        }
+        continue;
+      }
+      if (kind === "laser") {
+        const [x, y] = project(squadX, 0.03, 16);
+        addFlare(x, y, 60, azure, time, 0.3, 1.5);
+        continue;
+      }
       const [x, y, s] = project(event.x, event.z, kind === "gate" || kind === "damage" ? 24 : 20);
-      if (kind === "hit") {
-        const color = event.wing ? azure : mint;
+      if (kind === "blast") {
+        const heavy = 1 + Math.min(1.2, 0.18 * Math.log10(event.rounds));
+        addFlare(x, y, 58 * heavy * Math.max(s, 0.3), "#ffb070", time, 0.32, 2.2);
+        addFlare(x, y, 30 * heavy * Math.max(s, 0.3), pink, time, 0.22, 2.6);
+        addRing(x, project(event.x, event.z)[1], 110 * heavy * s, pink, time, 0.4);
+        burstSparks(x, y, s, 8, pink, time, { speed: 1.2, life: 0.45, width: 3 });
+      } else if (kind === "hit") {
+        const color = event.laser ? azure : event.missile ? pink : event.wing ? azure : tierColor;
         addFlare(x, y, 22 * Math.max(s, 0.35), color, time, 0.12, 1.3);
-        burstSparks(x, y, s, 3, color, time, { speed: 0.7, life: 0.22, width: 2 });
-        if (event.enemy === "warden" ? time - lastNumber > 0.14 : time - lastNumber > 0.32) {
+        burstSparks(x, y, s, event.laser ? 2 : 3, color, time, { speed: 0.7, life: 0.22, width: 2 });
+        if (!event.laser && (event.enemy === "warden" ? time - lastNumber > 0.14 : time - lastNumber > 0.32)) {
           addNumber(event.damage, x, y - 20 * s, s, "#e8fff8", time);
         }
       } else if (kind === "armor") {
@@ -837,7 +1057,7 @@ export function createView(canvas) {
         addRing(x, gy, (big ? 260 : 90) * s, color, time, big ? 0.8 : 0.42);
         burstSparks(x, y, s, big ? 46 : 14, color, time, { speed: big ? 2.3 : 1.15, life: big ? 0.9 : 0.5, width: big ? 4 : 3 });
         burstSparks(x, y, s, big ? 18 : 6, "#fff2d0", time, { speed: big ? 1.4 : 0.8, life: 0.35, width: 2 });
-        if (time - lastNumber > (big ? 0 : 0.12)) addNumber(event.damage, x, y - 26 * s, s, chained ? amber : "#ffffff", time);
+        if (!event.laser && time - lastNumber > (big ? 0 : 0.12)) addNumber(event.damage, x, y - 26 * s, s, chained ? amber : "#ffffff", time);
         if (big) shake(9, time, 0.7);
         else if (chained) shake(1.6, time, 0.1);
         if (event.chain === CHAIN_GOAL) chainGoalUntil = time + 1.65;
@@ -851,7 +1071,7 @@ export function createView(canvas) {
       } else if (kind === "gate") {
         const { effect, change } = event;
         const risky = effect.op === "divide" || effect.value < 0;
-        const color = risky ? coral : effect.stat === "units" ? mint : lilac;
+        const color = risky ? coral : statColors[effect.stat];
         flash = time + 0.2;
         flashColor = change < 0 ? coral : color;
         addFlare(x, y, 110, color, time, 0.35, 1.8);
@@ -946,24 +1166,28 @@ export function createView(canvas) {
     }
     track(ctx, calm() ? 0 : time, district[2]);
 
-    const ahead = preview ? { enemies: [], gates: [], crates: [] } : upcoming(run, LEAD);
     const scenery = [];
-    const add = (list, paint, ghost) => { for (const item of list) scenery.push([item, paint, ghost]); };
-    add(run.gates, drawGate, false);
-    add(ahead.gates, drawGate, true);
-    add(run.crates, drawCrate, false);
-    add(ahead.crates, drawCrate, true);
-    add(run.enemies, drawEnemy, false);
-    add(ahead.enemies, drawEnemy, true);
+    const add = (list, paint) => { for (const item of list) scenery.push([item, paint]); };
+    add(run.gates, drawGate);
+    add(run.crates, drawCrate);
+    add(run.enemies, drawEnemy);
     scenery.sort(([a], [b]) => b.z - a.z);
-    for (const [item, paint, ghost] of scenery) {
-      const fog = haze(item.z) * (ghost ? 0.9 : 1);
-      if (paint === drawGate) drawGate(ctx, item, run.player, fog, ghost);
+    for (const [item, paint] of scenery) {
+      const fog = haze(item.z);
+      if (fog <= 0.01) continue;
+      if (paint === drawGate) drawGate(ctx, item, run.player, fog);
       else paint(ctx, item, art, fog);
     }
-    drawShots(ctx, run.shots, art);
+    const tier = tierOf(run.player.units);
+    drawShots(ctx, run.shots, art, tier);
+    drawLaser(ctx, run.player, time, art);
+    drawMissiles(ctx, run.missiles, art);
+    for (const [item, paint] of scenery) {
+      if (paint === drawGate && haze(item.z) > 0.01) drawGate(ctx, item, run.player, haze(item.z), true);
+    }
     const approaching = run.gates.find(({ chosen, z }) => chosen === null && z > 0 && z < SELECTION_RANGE);
-    drawSquad(ctx, run.player, calm() ? 0 : time, preview, approaching, art);
+    const glowUp = calm() ? 0 : Math.max(0, 1 - (time - evolveAt) / 0.9);
+    drawSquad(ctx, run.player, calm() ? 0 : time, preview, approaching, art, glowUp);
     drawEffects(time);
     ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
 

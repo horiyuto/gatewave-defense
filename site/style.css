@@ -101,7 +101,7 @@ button:focus-visible, a:focus-visible, canvas:focus-visible {
 
 .hud {
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) repeat(4, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.25fr) repeat(5, minmax(0, 1fr));
   align-items: stretch;
   min-height: 60px;
 }
@@ -123,6 +123,8 @@ button:focus-visible, a:focus-visible, canvas:focus-visible {
 .hud-label span { color: var(--text); }
 .metric strong { font: 750 clamp(12px, 3.5vw, 18px)/1.05 var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .metric.units strong { color: var(--mint); }
+.metric.missile strong { color: #ff9bd2; }
+.metric.laser strong { color: #8fd8ff; }
 progress { display: block; width: 100%; height: 5px; appearance: none; overflow: hidden; border: 0; border-radius: 9px; background: #293650; }
 progress::-webkit-progress-bar { background: #293650; }
 progress::-webkit-progress-value { background: var(--mint); }

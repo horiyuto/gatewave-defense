@@ -70,6 +70,9 @@ test("regular effects are throttled without masking a chain milestone", () => {
     audio.cue("hit");
     audio.cue("burst", { chain: 4 });
     audio.cue("charge");
+    audio.cue("missile", { count: 8 });
+    audio.cue("blast", { rounds: 40 });
+    audio.cue("laser", { level: 12 });
   };
   flood();
   const once = sources.length;
@@ -80,7 +83,10 @@ test("regular effects are throttled without masking a chain milestone", () => {
   const afterGate = sources.length;
   assert.ok(afterGate > once);
   audio.cue("burst", { chain: 6, goal: true });
-  assert.ok(sources.length > afterGate);
+  const afterGoal = sources.length;
+  assert.ok(afterGoal > afterGate);
+  audio.cue("evolve", { tier: 3, from: 2 });
+  assert.ok(sources.length > afterGoal);
 });
 
 test("a swarm of different effects stays within the voice budget", () => {
@@ -88,7 +94,9 @@ test("a swarm of different effects stays within the voice budget", () => {
   audio.start();
   for (let i = 0; i < 200; i++) {
     context.currentTime += 0.002;
-    for (const kind of ["shot", "hit", "burst", "charge", "gate", "damage", "weapon"]) audio.cue(kind, { change: 3 });
+    for (const kind of ["shot", "hit", "burst", "charge", "gate", "damage", "weapon", "missile", "blast", "laser", "evolve"]) {
+      audio.cue(kind, { change: 3 });
+    }
   }
   const live = sources.filter(({ ends }) => ends > context.currentTime).length;
   assert.ok(live <= 32, `${live} live voices`);

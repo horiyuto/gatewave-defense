@@ -150,7 +150,7 @@ export function createAudio(onError, open = openContext) {
   }
 
   const effectBuses = () => [effects, crisp, boom, air];
-  const pause = { shot: 0.085, hit: 0.05, burst: 0.06, charge: 0.1 };
+  const pause = { shot: 0.085, hit: 0.05, burst: 0.06, charge: 0.1, missile: 0.12, blast: 0.07, laser: 0.2, evolve: 0.3 };
 
   function cue(kind, { change = 0, chain = 0, goal = false, shift = false, lost = false, big = false, burst = 1, wings = 0 } = {}) {
     if (context?.state !== "running") return;
@@ -162,7 +162,7 @@ export function createAudio(onError, open = openContext) {
     for (const { bus, end } of voices) if (end > now && buses.includes(bus)) busy++;
     const accent = ["gate", "weapon", "warden", "damage"].includes(kind);
     // Rapid fire and swarms share a small voice budget so gates and milestones stay audible.
-    if (busy >= (goal || big || kind === "clear" || lost ? 26 : accent ? 18 : 12)) return;
+    if (busy >= (goal || big || kind === "clear" || kind === "evolve" || lost ? 26 : accent ? 18 : 12)) return;
     cooldowns.set(key, now + (pause[kind] ?? 0.13));
     const tone = (from, to, duration, volume, type = "triangle", delay = 0, bus = effects) =>
       voice(bus, now + delay, duration, volume, type, from, to);
@@ -190,6 +190,23 @@ export function createAudio(onError, open = openContext) {
           notes([57, 52, 49], 0.07, 0.08);
           tone(140, 50, 0.25, 0.12, "sine");
         } else tone(370, 310, 0.1, 0.05);
+        break;
+      case "missile":
+        tone(320, 1300, 0.2, 0.03, "sawtooth", 0, air);
+        hiss(air, 0.26, 0.05);
+        break;
+      case "blast":
+        tone(170, 38, 0.32, 0.12, "sine");
+        hiss(boom, 0.3, 0.09);
+        break;
+      case "laser":
+        tone(1900, 640, 0.42, 0.045, "sawtooth", 0, crisp);
+        tone(240, 190, 0.45, 0.06, "square", 0, boom);
+        break;
+      case "evolve":
+        notes([54, 61, 66, 73, 78, 85], 0.055, 0.09, "square");
+        tone(110, 880, 0.6, 0.045, "sawtooth", 0, air);
+        hiss(air, 0.6, 0.07);
         break;
       case "charge":
         tone(740, 1180, 0.09, 0.04, "sine");

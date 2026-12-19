@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { advance, createRun, gateAtCap, gateSide, MAX_UNITS, MAX_X, salvage, selectModule, setAim, STEP, upcoming, VOLLEY_LIMIT, wingPairs } from "../site/engine.mjs";
-import { gateTime, horde, pressure, waveEnemies } from "../site/course.mjs";
+import {
+  advance, createRun, FIELD_Z, gateAtCap, gateSide, MAX_UNITS, MAX_X, MISSILE_SALVO, salvage, selectModule, setAim, shotReach,
+  STEP, tierOf, VOLLEY_LIMIT, wingPairs,
+} from "../site/engine.mjs";
+import { gateOptions, gateTime, horde, pressure, waveEnemies } from "../site/course.mjs";
 import { compact, formation, frontRowX, gateCaption, pointerLane } from "../site/view.mjs";
 
 function step(run, seconds, steer) {
@@ -13,7 +16,8 @@ function step(run, seconds, steer) {
 
 function isolatedRun() {
   const run = createRun();
-  run.nextEnemy = run.nextGate = run.nextCrate = Infinity;
+  run.incoming = [];
+  run.nextGate = run.nextCrate = Infinity;
   run.enemyWave = Infinity;
   return run;
 }
@@ -100,14 +104,15 @@ test("shooting a reactive gate charges that side, not its neighbor or the squad 
 });
 
 test("weapon-stat gates change actual damage, shot count, and reach", () => {
-  for (const [stat, getResult] of [
-    ["power", (run) => run.enemies[0].hp],
-    ["rate", (run) => run.enemies[0].hp],
-    ["range", (run) => run.enemies[1].hp],
+  for (const [stat, getResult, op, values] of [
+    ["missile", (run) => run.enemies[0].hp, "add", [0, 2]],
+    ["laser", (run) => run.enemies[0].hp, "add", [0, 1]],
+    ["rate", (run) => run.enemies[0].hp, "multiply", [1, 1.5]],
+    ["range", (run) => run.enemies[1].hp, "multiply", [1, 1.5]],
   ]) {
-    const results = [1, 1.5].map((factor) => {
+    const results = values.map((value) => {
       const run = isolatedRun();
-      run.gates.push(gateAt(0, effect("units", "add", 2), effect(stat, "multiply", factor)));
+      run.gates.push(gateAt(0, effect("units", "add", 2), effect(stat, op, value)));
       run.enemies.push(enemyAt(0.5, 0.51), enemyAt(-0.5, 0.94));
       advance(run, STEP);
       setAim(run, stat === "range" ? -0.5 : 0.5);
@@ -179,7 +184,7 @@ test("parking on either side cannot defeat the final warden; a retry resets the 
 test("a boss stops the clock for a meaningful module choice without resetting the squad", () => {
   const run = isolatedRun();
   run.elapsed = 73;
-  Object.assign(run.player, { units: 1280, power: 3, weapon: 2 });
+  Object.assign(run.player, { units: 1280, missile: 3, weapon: 2 });
   Object.assign(run.player.modules, { rails: 3 });
   run.enemies.push(enemyAt(0, 0.18, { kind: "warden", approach: 0, hp: 1, maxHp: 1 }));
   step(run, 0.4);
@@ -194,7 +199,7 @@ test("a boss stops the clock for a meaningful module choice without resetting th
   assert.equal(selectModule(run, "pierce"), true);
   assert.equal(selectModule(run, "escort"), false);
   assert.deepEqual(run.player.modules, { rails: 3, pierce: 1, escort: 0 });
-  assert.deepEqual([run.player.units, run.player.power, run.player.weapon], [1280, 3, 2]);
+  assert.deepEqual([run.player.units, run.player.missile, run.player.weapon], [1280, 3, 2]);
   advance(run, STEP);
   assert.ok(run.elapsed > before);
   const retry = createRun();
@@ -245,12 +250,12 @@ test("fire rate keeps adding real damage far past the old 8/s ceiling while voll
     assert.ok(volleys <= 3 * VOLLEY_LIMIT + 1, `${rate}/s fired ${volleys} volleys`);
     return 1e9 - target.hp;
   };
-  const dealt = [8, 24, 96].map(damageAt);
-  assert.ok(dealt[1] > dealt[0] * 2.5 && dealt[2] > dealt[1] * 3.5, dealt.join(" < "));
+  const dealt = [8, 24, 96, 160].map(damageAt);
+  assert.ok(dealt[1] > dealt[0] * 2.5 && dealt[2] > dealt[1] * 3.5 && dealt[3] > dealt[2] * 1.5, dealt.join(" < "));
   const run = isolatedRun();
-  run.player.rate = 60;
-  assert.equal(gateAtCap(run.player, effect("rate", "multiply", 1.3)), false);
   run.player.rate = 96;
+  assert.equal(gateAtCap(run.player, effect("rate", "multiply", 1.3)), false);
+  run.player.rate = 160;
   assert.equal(gateAtCap(run.player, effect("rate", "multiply", 1.3)), true);
 });
 
@@ -278,29 +283,124 @@ test("a growing army adds firing columns that reach targets off its own lane", (
   }
 });
 
-test("the far field previews exactly the enemies and gates that will arrive", () => {
+test("arrivals enter at the far edge yet keep the original timetable at the engagement lines", () => {
   const run = createRun();
-  step(run, 4.5);
-  const ahead = upcoming(run, 2.6);
-  const gate = ahead.gates[0];
-  assert.ok(ahead.enemies.length > 0 && ahead.enemies.every(({ z }) => z >= 1.18));
-  assert.ok(gate.z > 1.07);
-  step(run, gateTime(run.nextGate) - run.elapsed + STEP);
-  const real = run.gates.at(-1);
-  assert.deepEqual(real.options.map(({ stat, op, value }) => [stat, op, value]),
-    gate.options.map(({ stat, op, value }) => [stat, op, value]));
-
-  const later = createRun();
-  step(later, 4.5);
-  const first = upcoming(later, 2.6).enemies[0];
-  step(later, (first.z - 1.18) / first.speed - 0.03);
-  const ghost = upcoming(later, 2.6).enemies.find(({ kind, lane }) => kind === first.kind && lane === first.lane);
-  step(later, 0.06);
-  const spawned = later.enemies.find(({ kind, lane }) => kind === ghost.kind && lane === ghost.lane);
-  assert.ok(spawned, "the previewed enemy spawned");
-  assert.ok(Math.abs(spawned.z - ghost.z) < 0.03 && Math.abs(spawned.x - ghost.x) < 0.03);
+  step(run, 2);
+  assert.ok(run.enemies.some(({ z }) => z > 1.8), "enemies are visible near the horizon");
+  assert.ok([...run.enemies, ...run.gates].every(({ z }) => z <= FIELD_Z + 1e-9));
+  const queued = run.incoming.find(({ time }) => time > run.elapsed + 6);
+  step(run, queued.time - run.elapsed);
+  assert.ok(Math.abs(queued.enemy.z - 1.18) < 0.01, `enemy at ${queued.enemy.z}`);
+  const gate = run.gates.find(({ z }) => z > 1.9);
+  step(run, gateTime(run.nextGate - 1) - run.elapsed);
+  assert.ok(Math.abs(gate.z - 1.07) < 0.01, `gate at ${gate.z}`);
+  assert.deepEqual(gate.options.map(({ stat }) => stat), gateOptions(run.nextGate - 1).map(({ stat }) => stat));
 });
 
+test("range upgrades reach all the way to the far edge", () => {
+  assert.ok(shotReach({ range: 1 }) < 0.8);
+  const run = isolatedRun();
+  run.player.range = 2.9;
+  assert.equal(gateAtCap(run.player, effect("range", "multiply", 1.25)), false);
+  run.player.range = 3;
+  assert.equal(gateAtCap(run.player, effect("range", "multiply", 1.25)), true);
+  assert.ok(shotReach(run.player) >= FIELD_Z);
+  for (const [range, reached] of [[1, false], [3, true]]) {
+    const test = isolatedRun();
+    test.player.range = range;
+    const far = enemyAt(0, 2.1);
+    test.enemies.push(far);
+    step(test, 1.2);
+    assert.equal(far.hp < 100, reached, `range ×${range}`);
+  }
+});
+
+test("missiles home in on enemies off the squad's lane, splash their neighbours and fold large counts", () => {
+  const run = isolatedRun();
+  run.player.x = run.player.aim = 0.8;
+  run.player.missile = 1;
+  const target = enemyAt(-0.6, 0.5, { hp: 1e6, maxHp: 1e6 });
+  const neighbour = enemyAt(-0.5, 0.5, { hp: 1e6, maxHp: 1e6 });
+  run.enemies.push(target, neighbour);
+  step(run, 1.2);
+  assert.ok(target.hp < 1e6 && neighbour.hp < 1e6);
+  assert.ok(1e6 - target.hp > 1e6 - neighbour.hp);
+
+  const dealt = [8, 800].map((count) => {
+    const heavy = isolatedRun();
+    heavy.player.x = heavy.player.aim = 0.8;
+    heavy.player.missile = count;
+    const foe = enemyAt(-0.6, 0.5, { hp: 1e12, maxHp: 1e12 });
+    heavy.enemies.push(foe);
+    let flying = 0;
+    for (let i = 0; i < 1.2 / STEP; i++) {
+      advance(heavy, STEP);
+      flying = Math.max(flying, heavy.missiles.length);
+    }
+    assert.ok(flying <= MISSILE_SALVO * 3, `${flying} missiles in flight`);
+    return 1e12 - foe.hp;
+  });
+  assert.ok(dealt[1] > dealt[0] * 50, dealt.join(" < "));
+
+  const late = isolatedRun();
+  late.player.missile = 8;
+  late.player.cooldown = Infinity;
+  const runner = enemyAt(0.5, 0.3, { hp: 1e6, maxHp: 1e6 });
+  late.enemies.push(runner);
+  advance(late, STEP);
+  assert.equal(late.missiles.length, 8);
+  runner.z = -0.01;
+  step(late, 1);
+  assert.equal(late.missiles.length, 0);
+  assert.equal(runner.hp, 1e6);
+  assert.equal(late.kills, 0);
+});
+
+test("a laser pulse burns through every enemy in the squad's lane up to its reach", () => {
+  const run = isolatedRun();
+  run.player.laser = 1;
+  run.player.cooldown = Infinity;
+  const line = [0.2, 0.4, 0.6].map((z) => enemyAt(0, z));
+  const aside = enemyAt(0.6, 0.4);
+  const beyond = enemyAt(0, 1.2);
+  run.enemies.push(...line, aside, beyond);
+  step(run, 1.5);
+  assert.ok(line.every(({ hp }) => hp < 100));
+  assert.equal(aside.hp, 100);
+  assert.equal(beyond.hp, 100);
+});
+
+test("missiles and lasers only hurt the warden at its exposed core", () => {
+  for (const [x, hurt] of [[MAX_X, false], [0.54, true]]) {
+    const run = isolatedRun();
+    Object.assign(run.player, { x, aim: x, missile: 4, laser: 4, cooldown: Infinity });
+    const warden = enemyAt(0.54, 0.4, { kind: "warden", approach: 1, hp: 1e9, maxHp: 1e9, radius: 0.32 });
+    run.enemies.push(warden);
+    step(run, 1.5);
+    assert.equal(warden.hp < 1e9, hurt, `squad at ${x}`);
+  }
+
+  // An exposed core draws half of every salvo even with the swarm in front of it.
+  const run = isolatedRun();
+  Object.assign(run.player, { x: 0.54, aim: 0.54, missile: 4, cooldown: Infinity });
+  const warden = enemyAt(0.54, 0.7, { kind: "warden", approach: 1, hp: 1e9, maxHp: 1e9, radius: 0.32 });
+  const swarm = [0.2, 0.3, 0.4, 0.5].map((z) => enemyAt(-0.5, z, { hp: 1e9, maxHp: 1e9 }));
+  run.enemies.push(...swarm, warden);
+  advance(run, STEP);
+  assert.equal(run.missiles.filter(({ target }) => target === warden).length, 2);
+});
+
+test("passing 10, 100, 1,000 ... troops evolves the drones and announces it once", () => {
+  assert.deepEqual([1, 9, 10, 99, 100, 999, 1000, 1e6, 1e11, MAX_UNITS].map(tierOf), [0, 0, 1, 1, 2, 2, 3, 6, 11, 12]);
+  const run = isolatedRun();
+  run.player.units = 9;
+  run.gates.push(gateAt(0, effect("units", "add", 1), effect("units", "add", 1)));
+  advance(run, STEP);
+  assert.deepEqual(run.events.filter(({ kind }) => kind === "evolve").map(({ tier, from }) => [tier, from]), [[1, 0]]);
+  run.gates.push(gateAt(0, effect("units", "add", 3), effect("units", "add", 3)));
+  advance(run, STEP);
+  assert.equal(run.events.filter(({ kind }) => kind === "evolve").length, 0);
+});
 test("gates show the formula and stat but never the outcome before they are chosen", () => {
   const player = createRun().player;
   player.units = 7;
@@ -312,18 +412,21 @@ test("gates show the formula and stat but never the outcome before they are chos
   assert.equal(gateCaption(player, effect("units", "add", 4)).formula, "上限");
 });
 
-test("the drawn army keeps changing with every tenfold up to one trillion within a fixed budget", () => {
-  let previous = formation(1);
-  for (let power = 1; power <= 12; power++) {
-    const next = formation(10 ** power);
-    assert.ok(next.drones > previous.drones || next.rank > previous.rank, `10^${power}`);
-    assert.ok(next.drones <= 96);
-    previous = next;
+test("the drawn army gets a new model every tenfold and grows within each decade", () => {
+  for (let power = 0; power <= 12; power++) {
+    const army = formation(10 ** power);
+    assert.equal(army.tier, power);
+    assert.ok(army.drones <= 99);
   }
   assert.equal(formation(35).drones, 35);
-  assert.equal(formation(MAX_UNITS).tier, 3);
+  assert.equal(formation(99).drones, 99);
+  assert.deepEqual([formation(100).tier, formation(100).drones], [2, 24]);
+  for (const start of [100, 1e5, 1e9]) {
+    const counts = [1, 2, 4, 8, 9.99].map((factor) => formation(Math.floor(start * factor)).drones);
+    assert.ok(counts.every((count, i) => i === 0 || count > counts[i - 1]), counts.join(" < "));
+    assert.equal(counts.at(-1), 99);
+  }
 });
-
 test("the abbreviated army count does not round up to the cap prematurely", () => {
   assert.equal(compact(MAX_UNITS - 1), "9999億");
   assert.equal(compact(MAX_UNITS), "1兆");
@@ -352,14 +455,14 @@ test("the actual course continues across several bosses, grows past 1,000 troops
       warden ? warden.x : (crate || nearest)?.x ?? 0.4);
     advance(run, STEP);
     peak = Math.max(peak, run.player.units);
-    maxActive = Math.max(maxActive, run.enemies.length + run.gates.length + run.crates.length + run.shots.length);
+    maxActive = Math.max(maxActive, run.enemies.length + run.gates.length + run.crates.length + run.shots.length + run.missiles.length);
   }
   console.log(`course bot: wave ${run.wave}, bosses ${run.bosses}, peak ${peak}, active ${maxActive}, ${run.phase}`);
   assert.ok(run.bosses >= 3);
   assert.ok(run.wave > 18);
   assert.ok(peak >= 1000 && peak <= MAX_UNITS);
   assert.ok(Number.isSafeInteger(peak));
-  assert.ok(maxActive < 160);
+  assert.ok(maxActive < 300);
 });
 
 test("later sectors introduce new enemy roles and denser formations", () => {
