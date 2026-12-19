@@ -171,7 +171,7 @@ function toggleSound() {
     audio.preload();
   }
   updateSoundButton();
-  if (mode === "playing") beginAudio(false);
+  if (mode === "playing" || mode === "choosing") beginAudio(false);
 }
 
 function feedback(events) {
@@ -229,7 +229,9 @@ function clearInput() {
 }
 
 function switchMode(next, { retry = false, deploy = false } = {}) {
-  audio.stop(retry);
+  // Clear combat sounds at the reward screen without interrupting the recording.
+  const keepSong = next === "choosing" || (mode === "choosing" && next === "playing");
+  audio.stop(retry, { keepSong });
   mode = next;
   arena.dataset.mode = mode;
   overlay.hidden = mode === "playing";

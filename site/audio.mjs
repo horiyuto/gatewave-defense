@@ -1,5 +1,6 @@
 const SIXTEENTH = 60 / 150 / 4;
 const LOOKAHEAD = 0.12;
+const MIN_LEAD = 0.012;
 const ROOTS = [42, 38, 45, 40];
 const CHORDS = [[66, 69, 73, 78], [66, 69, 74, 78], [64, 69, 73, 76], [64, 68, 71, 76]];
 const ARP = [0, 2, 1, 3, 2, 0, 3, 1];
@@ -21,6 +22,7 @@ const hz = (note) => 440 * 2 ** ((note - 69) / 12);
 // file). Without a file the built-in synthesized music plays, exactly as when loading fails.
 // "Sunline" (128 BPM, 32 bars) with 0.5 s of its own tail/head padded around the loop.
 export const TRACK = { url: "./sunline.m4a", start: 0.5, loopStart: 0.5, loopEnd: 60.5, level: 0.22 };
+const SUNLINE_STEP = 60 / 128 / 4;
 const FADE = 0.03;
 // Key moments dip the soundtrack briefly so their cues cut through a full mix.
 const DUCKED = new Set(["gate", "weapon", "evolve", "clear", "warden", "chain-goal", "big"]);
@@ -48,6 +50,7 @@ export function createAudio(onError, { open = openContext, load = fetchTrack, tr
   // "idle" until fetched, "ready" once decoded, "failed" means the synthesized music takes over.
   let trackState = track.url && load ? "idle" : "failed";
   let bytes, decoding, recording, song, resumeAt = null;
+  let fadeEndsAt = 0;
 
   function filter(ctx, type, frequency, to, q = 0.7) {
     const node = ctx.createBiquadFilter();
@@ -75,7 +78,10 @@ export function createAudio(onError, { open = openContext, load = fetchTrack, tr
     effects = ctx.createGain();
     effects.gain.value = 0.8;
     effects.connect(limiter);
-    hats = filter(ctx, "highpass", 6800, music);
+    duck = ctx.createGain();
+    duck.gain.value = 1;
+    duck.connect(music);
+    hats = filter(ctx, "highpass", 6800, duck);
     snare = filter(ctx, "bandpass", 1900, music, 0.8);
     bass = filter(ctx, "lowpass", 760, music, 5);
     lead = filter(ctx, "lowpass", 3200, music, 1.2);
@@ -89,9 +95,6 @@ export function createAudio(onError, { open = openContext, load = fetchTrack, tr
       lead.connect(send).connect(echo).connect(feedback).connect(echo);
       echo.connect(music);
     }
-    duck = ctx.createGain();
-    duck.gain.value = 1;
-    duck.connect(music);
     crisp = filter(ctx, "highpass", 2600, effects);
     boom = filter(ctx, "lowpass", 1500, effects, 1.4);
     air = filter(ctx, "bandpass", 2300, effects, 0.9);
@@ -104,6 +107,7 @@ export function createAudio(onError, { open = openContext, load = fetchTrack, tr
   function voice(bus, start, duration, volume, type, from, to = from) {
     const gain = context.createGain();
     const end = start + duration;
+    gain.gain.value = 0;
     gain.gain.setValueAtTime(0, start);
     gain.gain.linearRampToValueAtTime(volume, start + 0.004);
     gain.gain.exponentialRampToValueAtTime(0.0001, end);
@@ -137,7 +141,7 @@ export function createAudio(onError, { open = openContext, load = fetchTrack, tr
   }
 
   function decode() {
-    if (decoding || trackState === "failed" || trackState === "ready") return;
+    if (decoding) return decoding;
     preload();
     decoding = bytes.then((data) => new Promise((resolve, reject) => {
       const pending = context.decodeAudioData(data, resolve, reject);
@@ -149,6 +153,7 @@ export function createAudio(onError, { open = openContext, load = fetchTrack, tr
       trackState = "failed";
       console.warn("Could not load the Gatewave soundtrack; playing the built-in music.", error);
     });
+    return decoding;
   }
 
   // Where the soundtrack is now, folded back into the loop.
@@ -165,13 +170,33 @@ export function createAudio(onError, { open = openContext, load = fetchTrack, tr
     source.loopStart = track.loopStart;
     source.loopEnd = track.loopEnd;
     const gain = context.createGain();
-    const at = now + 0.02;
+    const at = Math.max(now + 0.02, fadeEndsAt);
     gain.gain.setValueAtTime(0, at);
     gain.gain.linearRampToValueAtTime(track.level, at + FADE);
     source.connect(gain).connect(duck);
     const offset = resumeAt ?? track.start;
     source.start(at, offset);
-    song = { source, gain, at, offset };
+    song = { source, gain, at, offset, pulse: 0 };
+  }
+
+  function scheduleRhythm(now, wave, warden, danger) {
+    if (wave < 3 && !warden) return;
+    // Sunline loops after exactly 512 sixteenths. Anchor to the source, not game time
+    // or the fallback band's 150 BPM clock, even after resuming mid-bar or missing frames.
+    const origin = song.at - (song.offset - track.loopStart);
+    const first = Math.ceil((Math.max(now + MIN_LEAD, song.at) - origin) / SUNLINE_STEP);
+    song.pulse = Math.max(song.pulse, first);
+    const level = danger ? 0.3 : 1;
+    while (origin + song.pulse * SUNLINE_STEP <= now + LOOKAHEAD) {
+      const at = origin + song.pulse * SUNLINE_STEP;
+      const beat = song.pulse++ % 8;
+      if (beat === 1 || beat === 7) voice(hats, at, 0.06, 0.052 * level, "noise");
+      if (!warden) continue;
+      if (beat === 3 || beat === 5) voice(hats, at, 0.04, 0.035 * level, "noise");
+      if (beat === 0 || beat === 3 || beat === 6) {
+        voice(duck, at, 0.14, (beat === 0 ? 0.072 : 0.054) * level, "sine", 210, 98);
+      }
+    }
   }
 
   function stopSong(now, rewind) {
@@ -179,10 +204,12 @@ export function createAudio(onError, { open = openContext, load = fetchTrack, tr
       const { source, gain } = song;
       resumeAt = songPosition(now);
       if (context.state === "running" && now >= song.at) {
+        // Cancelling a pending restart must not forget an earlier source still fading out.
+        fadeEndsAt = now + FADE;
         gain.gain.cancelScheduledValues(now);
         gain.gain.setValueAtTime(gain.gain.value, now);
-        gain.gain.linearRampToValueAtTime(0, now + FADE);
-        source.stop(now + FADE);
+        gain.gain.linearRampToValueAtTime(0, fadeEndsAt);
+        source.stop(fadeEndsAt);
       } else source.stop(now);
       source.onended = () => {
         source.disconnect();
@@ -195,7 +222,7 @@ export function createAudio(onError, { open = openContext, load = fetchTrack, tr
     duck.gain.setValueAtTime(1, now);
   }
 
-  function stop(rewind = false) {
+  function stop(rewind = false, { keepSong = false } = {}) {
     generation++;
     nextBeat = 0;
     if (rewind) step = 0;
@@ -205,7 +232,7 @@ export function createAudio(onError, { open = openContext, load = fetchTrack, tr
       return;
     }
     const now = context.currentTime;
-    stopSong(now, rewind);
+    if (!keepSong) stopSong(now, rewind);
     for (const { node, gain, start, end } of voices) {
       if (end <= now) continue;
       if (now < start || context.state !== "running") {
@@ -222,10 +249,14 @@ export function createAudio(onError, { open = openContext, load = fetchTrack, tr
 
   function start(deploy = false) {
     const ticket = generation;
+    const startRecording = () => {
+      if (ticket === generation && trackState === "ready" && !song) playSong(context.currentTime);
+    };
     const ready = () => {
       if (ticket !== generation) return;
       if (context.state !== "running") throw new Error(`Web Audio is ${context.state}.`);
-      decode();
+      if (trackState === "ready") startRecording();
+      else if (trackState !== "failed") void decode().then(startRecording).catch(failed);
       if (deploy) cue("deploy");
     };
     const failed = (error) => { if (ticket === generation) onError(error); };
@@ -343,14 +374,14 @@ export function createAudio(onError, { open = openContext, load = fetchTrack, tr
   function schedule({ wave, player, enemies }) {
     if (context?.state !== "running") return;
     const now = context.currentTime;
-    // Rebase after stalls rather than replaying missed beats into one frame.
-    if (nextBeat < now) nextBeat = now + 0.012;
-    if (nextBeat > now + LOOKAHEAD) return;
-    if (trackState === "ready" && !song) playSong(now);
-    // The recording (or the wait for it) replaces the synthesized band; only the alarm stays.
-    const band = trackState === "failed";
     const warden = enemies.some(({ kind }) => kind === "warden");
     const danger = player.units <= 3;
+    if (song) scheduleRhythm(now, wave, warden, danger);
+    // Rebase after stalls rather than replaying missed beats into one frame.
+    if (nextBeat < now) nextBeat = now + MIN_LEAD;
+    if (nextBeat > now + LOOKAHEAD) return;
+    // Only the alarm keeps using this clock when the recording replaces the band.
+    const band = trackState === "failed";
     while (nextBeat <= now + LOOKAHEAD) {
       const bar = Math.floor(step / 16) % ROOTS.length;
       const phrase = Math.floor(step / 16) % HOOK.length;

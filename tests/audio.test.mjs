@@ -7,13 +7,14 @@ function fixture(state = "running", options = {}) {
   const sources = [];
   const parameter = () => ({
     setValueAtTime(value) { this.value = value; },
-    linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {},
+    linearRampToValueAtTime(value) { this.target = value; }, exponentialRampToValueAtTime() {},
     cancelScheduledValues() {}, setTargetAtTime() {},
   });
   const node = () => ({ connect(to) { return to; }, disconnect() {} });
   const source = () => {
     const result = {
       ...node(), frequency: parameter(),
+      connect(to) { this.gain = to.gain; return to; },
       start(at, offset) { this.started = at; this.offset = offset; },
       stop(at) { this.ends = at; },
     };
@@ -149,6 +150,7 @@ test("the soundtrack loops in place, resumes where it paused and rewinds for a n
   audio.start();
   audio.schedule(run);
   const second = songs(sources)[1];
+  assert.ok(second.started >= first.ends);
   assert.ok(Math.abs(second.offset - (0.5 + (25 - 0.02) % 20)) < 1e-9, `resumed at ${second.offset}`);
 
   audio.stop(true);
@@ -157,6 +159,108 @@ test("the soundtrack loops in place, resumes where it paused and rewinds for a n
   audio.schedule(run);
   assert.deepEqual(songs(sources).map(({ offset }) => offset), [0.5, second.offset, 0.5]);
   assert.ok(songs(sources).slice(0, -1).every(({ ends }) => ends !== undefined));
+});
+
+test("rapid retries cannot overlap a fading song, even if a pending restart is cancelled", async () => {
+  const { audio, context, sources } = fixture("running", { track: TRACK, load: async () => new ArrayBuffer(8) });
+  const run = createRun();
+  audio.start(true);
+  await settle();
+  audio.schedule(run);
+  const [first] = songs(sources);
+  context.currentTime += 2;
+  audio.stop();
+  for (const delay of [0, 0.005, 0.004]) {
+    context.currentTime += delay;
+    audio.stop(true);
+    audio.start(true);
+    audio.schedule(run);
+    const retry = songs(sources).at(-1);
+    assert.equal(retry.offset, TRACK.start);
+    assert.ok(retry.started >= first.ends, `retry at ${retry.started}, previous song ends at ${first.ends}`);
+  }
+  assert.equal(songs(sources).filter(({ started, ends }) => ends === undefined || ends > started).length, 2);
+});
+
+test("Sunline builds at wave 3, intensifies for the warden and continues through rewards", async () => {
+  const { audio, context, sources } = fixture("running", { load: async () => new ArrayBuffer(8) });
+  const run = createRun();
+  audio.start();
+  await settle();
+  const [song] = songs(sources);
+  const playBar = () => {
+    const start = sources.length;
+    for (let i = 0; i < 60; i++) {
+      audio.schedule(run);
+      context.currentTime += 1 / 32;
+    }
+    return sources.slice(start);
+  };
+  run.wave = 2;
+  assert.deepEqual(playBar(), []);
+  run.wave = 3;
+  const cruising = playBar();
+  assert.ok(cruising.length > 0 && cruising.every(({ buffer }) => buffer));
+  run.enemies.push({ kind: "warden" });
+  const battle = playBar();
+  assert.ok(battle.filter(({ buffer }) => buffer).length > cruising.length);
+  assert.ok(battle.some(({ type }) => type === "sine"));
+
+  run.player.units = 3;
+  const danger = playBar();
+  const alarm = danger.find(({ frequency }) => frequency.value === 310);
+  const percussion = danger.filter(({ type }) => type !== "triangle");
+  assert.ok(alarm && percussion.length > 0);
+  const quietestBattleHit = Math.min(...battle.map(({ gain }) => gain.target));
+  assert.ok(percussion.every(({ gain }) => gain.target < quietestBattleHit && gain.target < alarm.gain.target));
+  run.player.units = 5;
+  run.enemies = [];
+  audio.stop(false, { keepSong: true });
+  assert.ok(danger.every(({ ends }) => ends <= context.currentTime + 0.02));
+  context.currentTime += 2.13;
+  audio.stop(false, { keepSong: true });
+  audio.start();
+  const after = playBar();
+  assert.equal(after.length, cruising.length);
+  assert.ok(after.every(({ buffer }) => buffer));
+  assert.deepEqual(songs(sources), [song]);
+  assert.equal(song.ends, undefined);
+});
+
+test("Sunline percussion follows the source through stalls, loop wrap and mid-beat resume", async () => {
+  const { audio, context, sources } = fixture("running", { load: async () => new ArrayBuffer(8) });
+  const run = createRun();
+  run.wave = 6;
+  run.enemies.push({ kind: "warden" });
+  audio.start();
+  await settle();
+  const [song] = songs(sources);
+  const checkGrid = (source) => {
+    const start = sources.length;
+    const now = context.currentTime;
+    for (let i = 0; i < 100; i++) {
+      audio.schedule(run);
+      audio.schedule(run);
+      context.currentTime += 0.015;
+    }
+    const hits = sources.slice(start);
+    assert.ok(hits.length >= 9);
+    const seen = new Set();
+    for (const { type, started } of hits) {
+      const position = source.offset - source.loopStart + started - source.started;
+      const tick = (position % 60) / (60 / 128 / 4);
+      assert.ok(started >= now && Math.abs(tick - Math.round(tick)) < 1e-8);
+      const key = `${type}:${Math.round(tick)}`;
+      assert.ok(!seen.has(key), `duplicate hit ${key}`);
+      seen.add(key);
+    }
+  };
+  context.currentTime = song.started + 59.37;
+  checkGrid(song);
+  audio.stop();
+  context.currentTime += 1.73;
+  audio.start();
+  checkGrid(songs(sources)[1]);
 });
 
 test("music waits silently for the soundtrack and a decode finishing during a pause stays quiet", async () => {
