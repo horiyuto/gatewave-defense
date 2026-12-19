@@ -631,12 +631,13 @@ function drawGate(ctx, gate, player, fog, board = false) {
       ctx.fillStyle = amber;
       ctx.fillText(caption.charge, 0, lift + 92, 100);
     }
-    if (selected) {
+    // The pass tag rides above the gate's top beam, clear of the squad badge underneath.
+    if (selected && gate.z >= 0) {
       ctx.fillStyle = "#ffffff";
-      ctx.fillRect(-36, 8, 72, 24);
+      ctx.fillRect(-36, lift - 38, 72, 24);
       ctx.font = `800 16px ${sans}`;
       ctx.fillStyle = "#0b1626";
-      ctx.fillText(gate.chosen === null ? "▼ 通過" : "決定", 0, 20);
+      ctx.fillText(gate.chosen === null ? "▼ 通過" : "決定", 0, lift - 26);
     }
     ctx.restore();
   }
